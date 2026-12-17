@@ -16,6 +16,8 @@ dependencies = [
     "stwm-utils",                 # the code every STWM version shares, ../utils
     "scikit-learn>=1.4",          # Ward linkage for the entity trees (stwm_utils/tree.py)
     "scipy>=1.11",                # sparse random walks and entity matching (stwm_utils/memberships.py, tree.py)
+    "mlflow>=3.18",               # experiment tracking: every training run mirrored to MLflow (stwm/tracking.py)
+    "pyyaml>=6.0",                # reads configs/mlflow.yaml (MLflow depends on it too)
 ]
 
 [project.optional-dependencies]

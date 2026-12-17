@@ -8,3 +8,8 @@ datasets/
 
 # Local secrets (HF_TOKEN): copy .env.example to .env
 .env
+
+# MLflow: the local store (configs/mlflow.yaml) and its files
+mlflow.db
+mlruns/
+mlartifacts/
