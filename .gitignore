@@ -13,3 +13,9 @@ datasets/
 mlflow.db
 mlruns/
 mlartifacts/
+
+# Python build and cache files
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
