@@ -2,7 +2,7 @@
 
 How to follow, compare and keep the training runs of `scripts/train.py` with
 [MLflow](https://mlflow.org/docs/latest/ml/tracking/): what MLflow is, what this repository logs to it,
-how to set it up on one machine or as a server, and what it costs. Run every command from this folder.
+how to set it up on one machine or as a server, and what it costs. Run every command from the repository root.
 The rest of the commands are in the [usage guide](usage.md).
 
 **Contents:** [Quick start](#quick-start) · [How MLflow thinks](#how-mlflow-thinks) ·
@@ -22,7 +22,7 @@ uv run mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5000     # then 
 
 Nothing else changes: the trainboard dashboard (`trainboard serve --logdir runs`) keeps working as
 before, and MLflow receives a copy of everything it shows. With the default settings the runs go to
-`mlflow.db` (a SQLite file) and their files to `mlruns/`, both in this folder and both git-ignored.
+`mlflow.db` (a SQLite file) and their files to `mlruns/`, both in the repository root and both git-ignored.
 To train without MLflow, add `--no-mlflow`.
 
 ## How MLflow thinks
@@ -59,7 +59,7 @@ same server's web page; `mlflow ui` is a server started for your eyes only.
 
 `train.py` does not call MLflow in the training loop. Both stages already describe themselves to
 trainboard through one object (`run.log`, `run.set_gate`, `run.log_image`, ...). With MLflow on,
-that object is an `MlflowRun` ([`stwm/tracking.py`](../stwm/tracking.py)): it passes each call to
+that object is an `MlflowRun` ([`stwm_utils/tracking.py`](../stwm_utils/tracking.py)): it passes each call to
 trainboard unchanged and writes the MLflow counterpart.
 
 | The stage does | trainboard shows | MLflow gets |
@@ -224,8 +224,8 @@ the better choice. On a machine short of memory, `--no-mlflow` gives back the 19
 * **A mirror, not a replacement.** trainboard explains a run while it trains (metric meanings, gates,
   stages still to come); MLflow keeps the history of every run on every machine, searchable, with its
   files. One interface, two sinks: the training code did not change, so nothing it computes can.
-* **The decoder stage lives in `../utils`**, which this repository does not hold. It opens its run
-  through `stwm_utils.training.begin_stage`, so `train.py decoder` swaps that one function for the
-  MLflow-aware one for the length of the stage (`mirror_shared_stages`), and puts it back after.
+* **One place opens every run.** Both stages open their run through
+  `stwm_utils.training.begin_stage`, which wraps the trainboard run in an `MlflowRun` when MLflow is
+  on; the training loops never see the difference.
 * **MLflow is imported only when a run is mirrored**, after its telemetry switch is set: the
   telemetry client starts when the package is imported.
