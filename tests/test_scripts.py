@@ -43,6 +43,11 @@ def test_train_needs_a_decoder(tmp_path):
     assert "train.py decoder" in r.stderr
 
 
+def test_train_needs_mlflow_settings_or_no_mlflow(tmp_path):
+    r = script("scripts/train.py", "decoder", "--mlflow", str(tmp_path / "missing.yaml"), ok=False)
+    assert "--no-mlflow" in r.stderr
+
+
 def test_stylize_video_sweep(media, smoke_ckpts):
     _, _, sem = smoke_ckpts
     out = media / "out"

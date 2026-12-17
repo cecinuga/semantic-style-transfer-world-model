@@ -35,12 +35,13 @@ from stwm_utils.decoder import CausalDecoder
 from stwm_utils.encoders import LatentStats, build_encoder
 from stwm_utils.metrics import sliced_w2
 from stwm_utils.scripting import grid_image
-from stwm_utils.training import begin_stage, describe_encoder, save_ckpt
+from stwm_utils.training import describe_encoder, save_ckpt
 
 from .augment import AdaptiveP, augment
 from .critics import PatchCritic, WorldCritic, random_patches
 from .generator import Generator
 from .latents import CropSampler, build_bank, split
+from .tracking import MlflowSettings, begin_stage
 from .world import fixed_map, guide, lowpass, project, random_entities, shift, warp, world_code
 
 NOTE = """The generator G learns to imagine, for any world, the detail that world would put inside a shape.
@@ -293,12 +294,15 @@ def _requires_grad(module: torch.nn.Module, flag: bool) -> None:
         p.requires_grad_(flag)
 
 
-def train_semantic(cfg, decoder_ckpt: str = "checkpoints/decoder.pt", resume: str | None = None) -> Path:
+def train_semantic(cfg, decoder_ckpt: str = "checkpoints/decoder.pt", resume: str | None = None,
+                   mlflow: MlflowSettings | None = None) -> Path:
     """Stage 'semantic': encode the training images once, then train G against the two critics. Resumes from
-    a last.pt checkpoint if given. Returns the path of the inference checkpoint (checkpoints/semantic.pt)."""
+    a last.pt checkpoint if given. With `mlflow` (configs/mlflow.yaml) the dashboard run is mirrored to MLflow
+    (stwm/tracking.py); None = trainboard alone. Returns the path of the inference checkpoint
+    (checkpoints/semantic.pt)."""
     sc, ec, cc = cfg.semantic, cfg.entities, cfg.critic
     device, ck, run = begin_stage(cfg, "semantic", "Train the semantic generator G (semantic STWM v1.0, option A).",
-                                  resume)
+                                  resume, mlflow)
     with run:
         run.note("What this stage does", NOTE)
         run.add_stage("latents", "Encode the images once", "Every image and kept video frame through the frozen "

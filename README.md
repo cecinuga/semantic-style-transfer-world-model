@@ -146,6 +146,14 @@ detail than real images have).
 A picture every 1,000 steps shows held-out crops, their random entities, the rebuild, and the content
 moved into three held-out worlds.
 
+**In MLflow** every stage is also one run, a mirror of the dashboard's: the config as params, every
+metric at its training step, the gates as tags, the pictures, the git commit, and the final
+checkpoint as an artifact. The dashboard explains a run while it trains; MLflow keeps every run of
+every machine in one searchable store, so runs with different settings can be compared side by side
+and a checkpoint can be fetched by its numbers. The mirror leaves training bit-identical and costs
+about 0.1% of a step's time and 190 MB of RAM; the [MLflow guide](docs/mlflow-usage.md) has the
+details.
+
 ## The model in numbers
 
 | Component | Role | Parameters | Weights | Learns from data? |
@@ -285,7 +293,7 @@ default; any wider licence chosen with `--licenses` needs the attribution record
 
 ## How it was tested
 
-* **Unit tests with known answers** (55 tests, synthetic data, random weights, about 25 s): the world
+* **Unit tests with known answers** (71 tests, synthetic data, random weights, about a minute): the world
   code is each channel's mean and log spread; the shift lands exactly on the target code; the
   low-pass keeps constants, does not leak across entities and removes detail finer than the cutoff;
   the projection returns the kept bands when G writes nothing, cannot change an entity's mean, and
@@ -298,6 +306,13 @@ default; any wider licence chosen with `--licenses` needs the attribution record
   an entity's thickness and the background are found on known label maps; strength 0 without the
   shift decodes the input exactly; results are deterministic; worker processes give the same entity
   labels as one process, in order and with no more jobs handed out than workers.
+* **MLflow tracking** (15 of those tests, on a throw-away SQLite store): MLflow holds every metric the
+  dashboard holds, at the same steps and with the same values; the gates, the config, the pictures
+  and the checkpoint arrive; both stages trained with MLflow on give weights bit-identical to the same
+  run without it; a resumed stage continues the same MLflow run; a stage that fails or is stopped
+  closes its run as FAILED or KILLED; a store that stops answering mid-run does not stop training; a
+  store that cannot be reached stops the stage before it trains. Also checked by hand against a real
+  `mlflow server` (pictures and checkpoints uploaded through it).
 * **The smoke run** (procedural data, random encoder, both stages and a resume, about 10 s) and the
   scripts end to end on a synthetic clip.
 * **Real weights, plumbing only**: the semantic stage for 40 steps with the real encoder and v0.1's

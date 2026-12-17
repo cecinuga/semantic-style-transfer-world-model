@@ -1,7 +1,8 @@
 # Semantic STWM v1.0: usage guide
 
 How to install, get the data, train and stylise. For what the model is, how it works and why, read
-the [README](../README.md) first. Run every command from this folder
+the [README](../README.md) first. Training runs are also tracked in MLflow: its own guide is
+[mlflow-usage.md](mlflow-usage.md). Run every command from this folder
 (`semantic-style-transfer-world-model.v1.0/`).
 
 **Contents:** [Quick start](#quick-start) · [Setup](#setup) · [Data](#data) ·
@@ -23,6 +24,7 @@ uv run ../utils/scripts/get_davis.py                             # DAVIS clips, 
 mkdir -p checkpoints && cp ../style-transfer-world-model.v0.1/checkpoints/decoder.pt checkpoints/   # or train one
 
 uv run scripts/train.py semantic                                 # G, about 12 hours on a 4-core CPU
+uv run mlflow ui --backend-store-uri sqlite:///mlflow.db         # every run in MLflow: http://127.0.0.1:5000
 uv run scripts/stylize.py --video ../datasets/davis/test/videos/davis-paragliding.avi --style forest.jpg
 ```
 
@@ -33,7 +35,7 @@ below are the same options, with notes.
 ## Setup
 
 ```bash
-uv sync --extra dev        # PyTorch (CPU wheels), timm, OpenCV, scikit-learn, SciPy, the dashboard, pytest
+uv sync --extra dev        # PyTorch (CPU wheels), timm, OpenCV, scikit-learn, SciPy, the dashboard, MLflow, pytest
 cp .env.example .env       # optional, see below
 ```
 
@@ -102,6 +104,8 @@ uv run scripts/train.py semantic                                  # G and its cr
 uv run scripts/train.py semantic --decoder ../style-transfer-world-model.v0.1/checkpoints/decoder.pt
 uv run scripts/train.py semantic --set semantic.steps=5000 --set semantic.batch=8
 uv run scripts/train.py semantic --resume checkpoints/semantic/RUN/last.pt
+uv run scripts/train.py semantic --mlflow configs/mlflow-desktop.yaml   # runs to another MLflow store or server
+uv run scripts/train.py semantic --no-mlflow                               # the dashboard alone
 ```
 
 | Option | Default | What it does |
@@ -110,13 +114,21 @@ uv run scripts/train.py semantic --resume checkpoints/semantic/RUN/last.pt
 | `--config PATH` | `configs/semantic.toml` | the config; every key and its default is in `stwm/config.py` and `../utils/stwm_utils/config.py` |
 | `--set KEY=VALUE` | | override one config value (repeatable) |
 | `--decoder PATH` | `checkpoints/decoder.pt` | `semantic`: the decoder checkpoint that gives the encoder, the latent statistics and D |
-| `--resume PATH` | | continue a stage from its `last.pt`, in the same dashboard run |
+| `--resume PATH` | | continue a stage from its `last.pt`, in the same dashboard run and the same MLflow run |
+| `--mlflow PATH` | `configs/mlflow.yaml` | MLflow settings: where runs go, the experiment, what to log ([mlflow-usage.md](mlflow-usage.md) has every key) |
+| `--no-mlflow` | off | train without MLflow, with the trainboard dashboard alone |
 
 The semantic stage first encodes every image and kept video frame once (cached under
 `cache/latents/<fingerprint>/`, reused by later runs with the same encoder and statistics), then
 trains. It writes `checkpoints/semantic/RUN/last.pt` (everything, to resume) every
 `ckpt_every` steps and `checkpoints/semantic.pt` (what inference needs: encoder spec, statistics,
 D, the averaged G) at every evaluation.
+
+Each stage is also one MLflow run that receives everything the dashboard shows: the config as
+params, every metric at its step, the gates as tags, the pictures, and at the end the stage's
+checkpoint. By default runs go to `mlflow.db` and `mlruns/` in this folder; [mlflow-usage.md](mlflow-usage.md)
+explains the settings, a shared tracking server, and what it costs (about 0.1% of the training time
+and 190 MB of RAM).
 
 The config sections and their keys:
 
@@ -208,7 +220,7 @@ The same as `[stylize]` keys in a config: `cutoff_fraction`, `background_fractio
 ## Tests
 
 ```bash
-uv run pytest                                 # about 25 s: synthetic data, random weights, no download
+uv run pytest                                 # about a minute: synthetic data, random weights, no download
 uv run pytest tests/test_world.py -x          # one file while fixing
 ```
 
@@ -236,8 +248,10 @@ same cache.
 | `stwm/augment.py` | adaptive augmentation for the critics |
 | `stwm/latents.py` | the latent cache and the crop sampler |
 | `stwm/semantic.py` | the training stage, its dashboard metrics and gates |
+| `stwm/tracking.py` | MLflow: the settings, and the mirror of each stage's dashboard run |
 | `stwm/pipeline.py` | inference |
 | `stwm/config.py` | the config sections |
-| `configs/` | `semantic.toml` (the defaults), `smoke.toml` (the plumbing check) |
+| `configs/` | `semantic.toml` (the defaults), `smoke.toml` (the plumbing check), `mlflow.yaml` (MLflow tracking) |
+| `docs/` | this guide, [mlflow-usage.md](mlflow-usage.md), [open-problems.md](open-problems.md) |
 | `scripts/` | `train.py`, `stylize.py` |
 | `tests/` | the test suite |
