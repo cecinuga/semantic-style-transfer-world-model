@@ -1,4 +1,4 @@
-"""Training stages, each logged live to the trainboard dashboard.
+"""Training stages, each tracked live in MLflow (tracking.py).
 
     decoder   train D to render the frozen encoder's latents back to pixels
               (reconstruction, no labels); the semantic stage (stwm/semantic.py) trains on top of it.
@@ -8,7 +8,7 @@
 
 Every stage writes checkpoints/<stage>/<run id>/last.pt and can resume from it; the decoder stage
 also keeps best.pt, copied to checkpoints/decoder.pt (the other scripts' default checkpoint).
-With MLflow settings (configs/mlflow.yaml) a stage's run is also mirrored to MLflow (tracking.py).
+Without MLflow settings (configs/mlflow.yaml) a stage prints its events and tracks nothing.
 """
 
 from __future__ import annotations
@@ -33,10 +33,8 @@ from .encoders import Encoder, JEPAEncoder, LatentStats, build_encoder
 from .metrics import colour_closed, edge_corr, psnr, ssim
 from .scripting import grid_image
 from .sigreg import SIGReg, effective_rank
-from .tracking import MlflowRun, MlflowSettings
+from .tracking import MlflowSettings, TrainingRun
 from .transfer import fit_ot
-
-EXPERIMENT = "semantic-style-transfer-world-model"
 
 
 # ---------------------------------------------------------------------------- shared helpers
@@ -139,20 +137,15 @@ def cosine_lr(step: int, warmup: int, total: int, floor: float = 0.05) -> float:
 def begin_stage(cfg: Config, stage: str, description: str, resume: str | None,
                 mlflow: MlflowSettings | None = None):
     """What every stage does first: set up (seeds, threads, device), load the checkpoint to resume from, if any,
-    and open the stage's dashboard run (the same run again when resuming), mirrored to MLflow when `mlflow` is given
-    and enabled (tracking.py). Returns (device, checkpoint or None, run)."""
+    and open the stage's run (the same run again when resuming), in MLflow when `mlflow` is given and enabled
+    (tracking.py). Returns (device, checkpoint or None, run)."""
     device = setup(cfg)
     ck = torch.load(resume, map_location="cpu", weights_only=False) if resume else None
-    from trainboard import Run
-
-    run_id = ck["run_id"] if ck else None
     cfg_dict = cfg.to_dict()
     cfg_dict["environment"] = {"torch": torch.__version__, "threads": torch.get_num_threads(),
                                "device": cfg.run.device, "python": platform.python_version()}
-    run = Run(cfg.run.logdir, name=cfg.run.name or stage, experiment=EXPERIMENT, config=cfg_dict,
-              description=description, tags=[stage, cfg.encoder.kind], run_id=run_id, resume=run_id is not None)
-    if mlflow is not None and mlflow.enabled:
-        run = MlflowRun(run, mlflow, stage, description, Path(cfg.run.ckpt_dir), tags={"encoder": cfg.encoder.kind})
+    run = TrainingRun(cfg.run.name or stage, stage, description, cfg_dict, cfg.run.ckpt_dir, mlflow,
+                      tags={"encoder": cfg.encoder.kind}, resume_id=ck["run_id"] if ck else None)
     return device, ck, run
 
 
@@ -253,34 +246,30 @@ def define_decoder_metrics(run, cfg: Config) -> None:
     dc = cfg.decoder
     m = run.define_metric
     m("decoder/loss", "Training loss", f"What the optimiser minimises: {dc.w_l1:g} L1 + {dc.w_ssim:g} (1 - SSIM) "
-      f"+ {dc.w_feat:g} feature distance.", goal="min", group="Training losses", scale="log", headline=True)
+      f"+ {dc.w_feat:g} feature distance.", goal="min", group="Training losses")
     m("decoder/l1", "Pixel error (L1)", "Mean absolute difference between decoded and real pixels, on a 0-1 scale "
-      "(0.02 is about 5 grey levels out of 255).", goal="min", group="Training losses", scale="log")
+      "(0.02 is about 5 grey levels out of 255).", goal="min", group="Training losses")
     m("decoder/ssim", "Structural similarity (SSIM)", "Local structure match between decoded and real frames "
       "(1 = identical). Catches blur that L1 forgives.", goal="max", group="Training losses")
     m("decoder/feat", "Feature distance", "Squared distance between E(decoded) and E(real) in standardised latent "
       "units. A perceptual loss computed with the frozen encoder itself, so no extra network or labels.",
-      goal="min", group="Training losses", scale="log")
+      goal="min", group="Training losses")
     m("val/psnr_video", "PSNR, held-out video", "Reconstruction quality on clips the decoder never trained on. "
       "+3 dB = half the squared error; ~25 dB looks soft, 30+ dB looks good.", goal="max", group="Validation",
-      unit="dB", headline=True, chart="Reconstruction PSNR, held-out (video vs paintings)")
+      unit="dB")
     m("val/psnr_painting", "PSNR, held-out paintings", "Same, on paintings moved by a synthetic camera. If it "
       "stays far below video, the encoder throws away painted appearance (the 'E too invariant' risk).",
-      goal="max", group="Validation", unit="dB", headline=True,
-      chart="Reconstruction PSNR, held-out (video vs paintings)")
+      goal="max", group="Validation", unit="dB")
     m("val/psnr_gap", "PSNR gap: video minus paintings", f"Gate: below {dc.gate_painting_gap_db:g} dB, "
-      f"paintings are rendered about as well as real frames.", goal="min", group="Validation", unit="dB",
-      target=dc.gate_painting_gap_db)
+      f"paintings are rendered about as well as real frames.", goal="min", group="Validation", unit="dB")
     m("val/noise_drop", f"PSNR lost with noisy latents (sigma {dc.eval_noise:g})", f"Transport moves latents off "
       f"the data; this measures how much a decoder suffers when latents are perturbed. Gate: below "
-      f"{dc.gate_noise_drop_db:g} dB.", goal="min", group="Validation", unit="dB", target=dc.gate_noise_drop_db)
-    m("val/ssim_video", "SSIM, held-out video", "", goal="max", group="Validation",
-      chart="Reconstruction SSIM, held-out (video vs paintings)")
-    m("val/ssim_painting", "SSIM, held-out paintings", "", goal="max", group="Validation",
-      chart="Reconstruction SSIM, held-out (video vs paintings)")
+      f"{dc.gate_noise_drop_db:g} dB.", goal="min", group="Validation", unit="dB")
+    m("val/ssim_video", "SSIM, held-out video", "", goal="max", group="Validation")
+    m("val/ssim_painting", "SSIM, held-out paintings", "", goal="max", group="Validation")
     m("val/temporal_ratio", "Frame-to-frame change, output / input", "Mean absolute change between consecutive "
       "decoded frames divided by the same for the input clip. 1.0 = the decoder adds no flicker of its own; "
-      "above 1 = it shimmers.", goal=None, group="Validation", target=1.0)
+      "above 1 = it shimmers.", goal=None, group="Validation")
     m("preview/style_closed", "STWM: share of colour distance closed", "On a held-out clip and painting "
       f"at alpha = {cfg.transfer.alpha:g}: 1 - SWD(output, style) / SWD(input, style) on Lab pixels, before the "
       "colour finish. Higher = the latent transport alone moves colours toward the style.", goal="max",
@@ -288,9 +277,9 @@ def define_decoder_metrics(run, cfg: Config) -> None:
     m("preview/edge_corr", "STWM: edges kept", "Correlation of edge maps between stylised output and "
       "input (1 = identical edges). Content preservation: should stay well above 0.5.", goal="max",
       group="STWM preview")
-    m("optim/lr", "Learning rate", "Linear warm-up, then cosine decay to 5%.", group="Optimisation", scale="log")
+    m("optim/lr", "Learning rate", "Linear warm-up, then cosine decay to 5%.", group="Optimisation")
     m("optim/grad_norm", "Gradient norm", f"Before clipping at {dc.grad_clip:g}. Spikes mean unstable steps.",
-      group="Optimisation", scale="log")
+      group="Optimisation")
     m("speed/frames_per_s", "Training throughput", "Frames processed per second (each step: batch_clips x "
       "clip_len frames).", goal="max", group="System", unit="frames/s")
 
@@ -346,7 +335,7 @@ def stwm_preview(E, stats, D, clip: torch.Tensor, style: torch.Tensor, alphas, e
 
 def train_decoder(cfg: Config, resume: str | None = None, mlflow: MlflowSettings | None = None) -> Path:
     """Stage 'decoder': D learns to decode the frozen encoder's (noisy) latents. Resumes from a last.pt checkpoint
-    if given; mirrored to MLflow with `mlflow` (configs/mlflow.yaml). Returns the path of the best checkpoint."""
+    if given; tracked in MLflow with `mlflow` (configs/mlflow.yaml). Returns the path of the best checkpoint."""
     dc = cfg.decoder
     device, ck, run = begin_stage(cfg, "decoder", "Train the causal decoder D on the frozen encoder's latents.",
                                   resume, mlflow)
@@ -502,13 +491,12 @@ def train_dynamics(cfg: Config, decoder_ckpt: str | None = None, resume: str | N
                  "is, and the planned energy-minimisation transfer uses it where optical flow fails.")
         m = run.define_metric
         m("dynamics/loss", "Prediction error", "Mean squared error between predicted and real next latents "
-          "(standardised units).", goal="min", group="Training", scale="log", headline=True)
+          "(standardised units).", goal="min", group="Training")
         m("dynamics/copy", "Copy-last error", "The same error for the trivial guess 'nothing moves'.", goal="min",
-          group="Training", scale="log")
+          group="Training")
         m("val/gain_over_copy", "Gain over copying", "Copy-last error divided by prediction error on held-out video. "
-          "Above 1 = the model has learned something about motion. Gate: above 1.05.", goal="max", group="Validation",
-          headline=True, target=1.05)
-        m("optim/lr", "Learning rate", "", group="Optimisation", scale="log")
+          "Above 1 = the model has learned something about motion. Gate: above 1.05.", goal="max", group="Validation")
+        m("optim/lr", "Learning rate", "", group="Optimisation")
         run.add_stage("data", "Prepare data")
         run.add_stage("dynamics", "Train P_dyn", total_steps=dy.steps)
         run.start_stage("data")
@@ -576,21 +564,18 @@ def train_jepa(cfg: Config, resume: str | None = None) -> Path:
                  "batch towards an isotropic Gaussian. No EMA target, no stop-gradient, no pixel reconstruction, and "
                  "no colour augmentation (the encoder must keep colour for style statistics).")
         m = run.define_metric
-        m("jepa/loss", "Total loss", "prediction + SIGReg terms", goal="min", group="Training", scale="log")
+        m("jepa/loss", "Total loss", "prediction + SIGReg terms", goal="min", group="Training")
         m("jepa/pred", "Prediction error", "MSE between predicted and real next latents.", goal="min",
-          group="Training", scale="log", headline=True)
+          group="Training")
         m("jepa/sigreg", "SIGReg (pooled)", "Epps-Pulley distance of pooled embeddings from N(0, I) along random "
-          "directions. Falls as the latents spread out; a collapse makes it jump.", goal="min", group="Training",
-          scale="log")
+          "directions. Falls as the latents spread out; a collapse makes it jump.", goal="min", group="Training")
         m("jepa/sigreg_local", "SIGReg (per position)", "The same on individual latent vectors (the design's proposal: "
-          "keeps the per-position covariance well conditioned for transport).", goal="min", group="Training",
-          scale="log")
+          "keeps the per-position covariance well conditioned for transport).", goal="min", group="Training")
         m("val/gain_over_copy", "Gain over copying", "Copy-last error / prediction error on held-out video. Gate: "
-          "above 1.05.", goal="max", group="Validation", target=1.05, headline=True)
+          "above 1.05.", goal="max", group="Validation")
         m("val/rank_ratio", "Effective rank / channels", "RankMe of per-position latents divided by the channel "
-          "count. 1 = every direction used; near 0 = collapse. Gate: above 0.25.", goal="max", group="Validation",
-          target=0.25, headline=True)
-        m("optim/lr", "Learning rate", "", group="Optimisation", scale="log")
+          "count. 1 = every direction used; near 0 = collapse. Gate: above 0.25.", goal="max", group="Validation")
+        m("optim/lr", "Learning rate", "", group="Optimisation")
         run.add_stage("data", "Prepare data")
         run.add_stage("jepa", "Train E + P_dyn", total_steps=jc.steps)
         run.start_stage("data")

@@ -1,6 +1,6 @@
 """Configuration: dataclasses with defaults, a TOML file on top, `--set key=value` on top of that.
 
-Every value ends up in the dashboard's Hyperparameters tab and inside each checkpoint. `Config`
+Every value ends up in the MLflow run's params and inside each checkpoint. `Config`
 holds the base sections (run, data, encoder, decoder, ...); stwm/config.py subclasses it, adds the
 semantic stage's sections as fields, and passes its class to `load_config`.
 """
@@ -17,8 +17,7 @@ from typing import Any
 
 @dataclass
 class RunCfg:
-    name: str = ""              # dashboard name of the run (default: the stage)
-    logdir: str = "runs"        # where trainboard writes; `trainboard serve --logdir runs`
+    name: str = ""              # the run's name, the end of its id (default: the stage)
     ckpt_dir: str = "checkpoints"
     seed: int = 0
     threads: int = 0            # torch CPU threads; 0 = all cores

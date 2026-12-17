@@ -1,4 +1,4 @@
-"""The semantic stage: train the generator G (and, for training only, its two critics), live on the dashboard.
+"""The semantic stage: train the generator G (and, for training only, its two critics), tracked live in MLflow.
 
 One training item, with no labels and no pairs (design doc, "How A trains"):
 
@@ -132,9 +132,9 @@ def define_metrics(run, cfg) -> None:
     m = run.define_metric
     m("semantic/loss_g", "Generator loss", f"What G minimises: {sc.w_rec:g} rebuild + {sc.w_world:g} world critic + "
       f"{sc.w_patch:g} patch critic + {sc.w_code:g} code recovery + {sc.w_temporal:g} temporal.", goal="min",
-      group="Generator", headline=True)
+      group="Generator")
     m("semantic/rec", "Rebuild error (L1)", "With the image's own world code, how far G's output is from the "
-      "(shifted) latent, in standardised units.", goal="min", group="Generator", scale="log")
+      "(shifted) latent, in standardised units.", goal="min", group="Generator")
     m("semantic/world", "World critic term", "softplus(-C(output, w2)): low when the world critic takes the output "
       "for a real latent of the target world.", group="Generator")
     m("semantic/patch", "Patch critic term", "softplus(-P(output patches, reference patches)).", group="Generator")
@@ -144,44 +144,40 @@ def define_metrics(run, cfg) -> None:
       "aside, minus what changed between the inputs. Low = steady video.", goal="min", group="Generator")
     m("critic/loss", "Critic loss", "World critic + patch critic + R1, what the critics minimise.", group="Critics")
     m("critic/real", "World critic on real latents", "Mean logit; with critic/fake it shows who is winning.",
-      group="Critics", chart="World critic logits")
-    m("critic/fake", "World critic on generated latents", "", group="Critics", chart="World critic logits")
+      group="Critics")
+    m("critic/fake", "World critic on generated latents", "", group="Critics")
     m("critic/mismatch", "World critic on real latents with the wrong code", "Should go negative: the critic "
-      "checks that a latent belongs to the given world, not only that it is real.", group="Critics",
-      chart="World critic logits")
+      "checks that a latent belongs to the given world, not only that it is real.", group="Critics")
     m("critic/r1", "R1 penalty", "Gradient norm of the world critic on real latents (keeps it smooth).",
-      group="Critics", scale="log")
+      group="Critics")
     m("aug/p", "Augmentation probability", "ADA: rises while the critic is too sure of real latents (overfitting "
       "a small set), falls when it is not.", group="Critics")
     m("aug/r", "Critic's mean sign on real latents", f"ADA's overfitting signal r = E[sign C(real)], in [-1, 1]; "
-      f"p moves to keep it near {sc.aug_target:g}.", group="Critics", target=sc.aug_target)
+      f"p moves to keep it near {sc.aug_target:g}.", group="Critics")
     m("latents/encoded", "Images and videos encoded", "Progress of the latent cache (skipped files count too).",
       group="System")
     m("val/rec_ratio", "Rebuild ratio, held out", f"Rebuild error divided by the error of the kept bands alone "
       f"(no generator). Below 1 = G puts back real detail. Gate: below {sc.gate_rec:g}.", goal="min",
-      group="Validation", headline=True, target=sc.gate_rec)
+      group="Validation")
     m("val/world_effect", "World effect", f"How much G's detail changes when only the world code changes, "
       f"relative to the detail the low-pass removed. Near 0 = G ignores the world (it is 0 at initialisation). "
       f"Gate: above {sc.gate_world_effect:g}.", goal="max",
-      group="Validation", headline=True, target=sc.gate_world_effect)
+      group="Validation")
     m("val/moved", "Distance to the target world closed", "1 - sum SWD(output, target) / sum SWD(input, target) "
       "over the held-out pairs, on latent cells (sliced Wasserstein): how far the output moved toward the target "
       "world.", goal="max",
-      group="Validation", headline=True, chart="Distance to the target world closed")
+      group="Validation")
     m("val/moved_shift", "Closed by the shift alone", "The same for the zero-weight channel shift, before G: "
-      "what G adds is the gap between the two lines.", group="Validation",
-      chart="Distance to the target world closed")
+      "what G adds is the gap between the two lines.", group="Validation")
     m("val/drift", "Drift of the kept bands", f"How much G moved the coarse bands it should keep, relative to "
-      f"their size. Gate: below {sc.gate_drift:g}.", goal="min", group="Validation", target=sc.gate_drift,
-      chart="Drift of the kept bands")
+      f"their size. Gate: below {sc.gate_drift:g}.", goal="min", group="Validation")
     m("val/drift_identity", "Drift with the content's own detail", "The same for an output that puts back all of "
       "the content's own detail (the perfect rebuild): the low-pass is not a projection (L - L^2 is not 0), so "
       "detail of natural size moves the kept bands this much. G writing detail as loud as real detail sits near "
-      "this line.", group="Validation", chart="Drift of the kept bands")
+      "this line.", group="Validation")
     m("val/code", "Code recovery error, held out", "", goal="min", group="Validation")
-    m("optim/grad_norm_g", "Generator gradient norm", f"Before clipping at {sc.grad_clip:g}.", group="Optimisation",
-      scale="log")
-    m("optim/grad_norm_c", "Critic gradient norm", "", group="Optimisation", scale="log")
+    m("optim/grad_norm_g", "Generator gradient norm", f"Before clipping at {sc.grad_clip:g}.", group="Optimisation")
+    m("optim/grad_norm_c", "Critic gradient norm", "", group="Optimisation")
     m("speed/items_per_s", "Training throughput", "Training items per second.", goal="max", group="System",
       unit="items/s")
 
@@ -297,8 +293,8 @@ def _requires_grad(module: torch.nn.Module, flag: bool) -> None:
 def train_semantic(cfg, decoder_ckpt: str = "checkpoints/decoder.pt", resume: str | None = None,
                    mlflow: MlflowSettings | None = None) -> Path:
     """Stage 'semantic': encode the training images once, then train G against the two critics. Resumes from
-    a last.pt checkpoint if given. With `mlflow` (configs/mlflow.yaml) the dashboard run is mirrored to MLflow
-    (stwm_utils/tracking.py); None = trainboard alone. Returns the path of the inference checkpoint
+    a last.pt checkpoint if given. With `mlflow` (configs/mlflow.yaml) the run is tracked in MLflow
+    (stwm_utils/tracking.py); None = no tracking, events on the console. Returns the path of the inference checkpoint
     (checkpoints/semantic.pt)."""
     sc, ec, cc = cfg.semantic, cfg.entities, cfg.critic
     device, ck, run = begin_stage(cfg, "semantic", "Train the semantic generator G (semantic STWM v1.0, option A).",

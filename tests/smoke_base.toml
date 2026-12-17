@@ -2,7 +2,6 @@
 # weights: tests/test_training.py runs the decoder, dynamics and JEPA stages on it in a few seconds.
 
 [run]
-logdir = "runs"
 ckpt_dir = "checkpoints/smoke"
 name = "smoke"
 

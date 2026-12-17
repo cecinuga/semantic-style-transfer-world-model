@@ -103,7 +103,7 @@ class SemanticCfg:
     eval_every: int = 500
     sample_every: int = 1000
     ckpt_every: int = 1000
-    val_items: int = 8            # held-out content crops and worlds for the dashboard's numbers and pictures
+    val_items: int = 8            # held-out content crops and worlds for the validation numbers and pictures
     gate_rec: float = 0.7         # rebuild error / blur-only error, below this
     gate_world_effect: float = 0.05  # how much the output changes between worlds, above this
     gate_moved: float = 0.2       # share of the distance to the target world closed, above this

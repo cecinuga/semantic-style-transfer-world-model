@@ -1,6 +1,6 @@
-# MLflow tracking for scripts/train.py: every stage's dashboard run is mirrored to one MLflow run.
+# MLflow tracking for scripts/train.py: every stage is one MLflow run, watched live in the MLflow UI.
 # Every key is optional; the defaults and what each does are in stwm_utils/tracking.py (MlflowSettings) and
-# docs/mlflow-usage.md. Use another file with --mlflow PATH, or train without MLflow with --no-mlflow.
+# docs/mlflow-usage.md. Use another file with --mlflow PATH, or train untracked with --no-mlflow.
 
 enabled: true
 
@@ -16,7 +16,7 @@ experiment: semantic-style-transfer-world-model
 # server). It is fixed when the experiment is created: changing it later moves nothing.
 artifact_location: ""
 
-# Empty = the trainboard run id (e.g. 20261217-210512-semantic), so both dashboards name a run the same way.
+# Empty = the run id (e.g. 20261217-210512-semantic), which also names the run's checkpoint folder.
 run_name: ""
 
 # Tags added to every run, to filter and group runs in the MLflow UI.
@@ -26,5 +26,5 @@ tags:
 images: true                 # the stages' preview pictures, with a step slider
 checkpoints: inference       # none | inference (<ckpt_dir>/<stage>.pt) | all (also last.pt, to resume elsewhere)
 async_logging: false         # true = metrics are queued and sent by a background thread
-system_metrics: false        # MLflow's own CPU / RAM / disk charts (needs psutil; trainboard samples them already)
+system_metrics: true         # CPU, memory and disk every 10 s, in the run's System metrics tab (uses psutil)
 telemetry: false             # false = MLflow does not send anonymous usage data to its developers

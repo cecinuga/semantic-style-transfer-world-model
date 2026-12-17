@@ -11,12 +11,11 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "training-dashboard" / "python"))
 
 
 def smoke_overrides(tmp: Path) -> list[str]:
     """Send every file the smoke config writes into tmp."""
-    return [f"run.logdir={tmp / 'runs'}", f"run.ckpt_dir={tmp / 'ck'}", f"data.cache_dir={tmp / 'cache'}",
+    return [f"run.ckpt_dir={tmp / 'ck'}", f"data.cache_dir={tmp / 'cache'}",
             f"latents.cache_dir={tmp / 'cache' / 'latents'}"]
 
 

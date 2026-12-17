@@ -10,11 +10,11 @@ dependencies = [
     "timm>=1.0",                  # the frozen ConvNeXt-V2 FCMAE encoder (weights from the Hugging Face hub)
     "numpy>=1.26",
     "opencv-python-headless>=4.9",
-    "trainboard",                 # the training dashboard, training-dashboard/ in this repository
     "python-dotenv>=1.0",         # HF_TOKEN and HF_HUB_CACHE from .env (stwm_utils/hub.py)
     "scikit-learn>=1.4",          # Ward linkage for the entity trees (stwm_utils/tree.py)
     "scipy>=1.11",                # sparse random walks and entity matching (stwm_utils/memberships.py, tree.py)
-    "mlflow>=3.18",               # experiment tracking: every training run mirrored to MLflow (stwm_utils/tracking.py)
+    "mlflow>=3.18",               # experiment tracking and its dashboard, the MLflow UI (stwm_utils/tracking.py)
+    "psutil>=5.9",                # CPU, memory and disk charts of every run (MLflow's system metrics)
     "pyyaml>=6.0",                # reads configs/mlflow.yaml (MLflow depends on it too)
 ]
 
@@ -25,7 +25,6 @@ dev = ["pytest>=8"]
 package = false
 
 [tool.uv.sources]
-trainboard = { path = "training-dashboard/python", editable = true }
 # CPU-only PyTorch wheels: no multi-GB CUDA download on a machine without an NVIDIA GPU.
 # With a GPU, delete these two lines (PyPI's default wheels include CUDA).
 torch = [{ index = "pytorch-cpu" }]
@@ -37,4 +36,4 @@ url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "training-dashboard/python/tests"]
+testpaths = ["tests"]
