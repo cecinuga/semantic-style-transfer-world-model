@@ -1,0 +1,48 @@
+# A two-minute end-to-end check on procedural data with random encoder weights.
+# It proves the code runs and the dashboard fills in; it learns nothing useful.
+
+[run]
+logdir = "runs"
+ckpt_dir = "checkpoints/smoke"
+name = "smoke"
+
+[data]
+synthetic = true
+cache_dir = "cache"
+crop = 64
+clip_len = 4
+workers = 0
+
+[encoder]
+kind = "convnextv2"
+variant = "convnextv2_atto.fcmae"
+pretrained = false
+
+[decoder]
+widths = [80, 48, 32, 16]
+blocks = [2, 1, 1, 0]
+steps = 60
+batch_clips = 2
+stats_batches = 2
+warmup = 10
+log_every = 2
+eval_every = 20
+sample_every = 20
+ckpt_every = 30
+val_clips = 2
+
+[dynamics]
+width = 64
+blocks = 1
+steps = 20
+batch_clips = 2
+log_every = 2
+eval_every = 10
+
+[jepa]
+steps = 20
+batch_clips = 2
+sigreg_proj = 64
+local_positions = 8
+log_every = 2
+eval_every = 10

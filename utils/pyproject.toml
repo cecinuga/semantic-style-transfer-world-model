@@ -1,0 +1,34 @@
+[project]
+name = "stwm-utils"
+version = "0.1.0"
+description = "Code shared by every STWM (Style Transfer World Model) version: encoders, decoder, transport, data, flow, metrics, training stages"
+# setuptools only reads files inside this directory, so the package has its own README.
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "torch>=2.4",
+    "torchvision>=0.19",          # only for the optional VICReg ResNet-50 encoder and the benchmark's judges
+    "timm>=1.0",                  # the frozen ConvNeXt-V2 FCMAE encoder (weights from the Hugging Face hub)
+    "numpy>=1.26",
+    "opencv-python-headless>=4.9",
+    "trainboard",                 # the training dashboard, ../training-dashboard
+    "python-dotenv>=1.0",         # HF_TOKEN and HF_HUB_CACHE from a version's .env (stwm_utils/hub.py)
+    "scikit-learn>=1.4",          # Ward linkage for the entity trees (stwm_utils/tree.py)
+    "scipy>=1.11",                # sparse graphs and matching (tree.py, memberships.py)
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["stwm_utils"]
+
+[tool.uv.sources]
+trainboard = { path = "../training-dashboard/python", editable = true }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
