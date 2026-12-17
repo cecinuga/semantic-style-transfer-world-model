@@ -151,6 +151,14 @@ def _cell(text: Any) -> str:
     return str(text).replace("|", "\\|").replace("\n", " ")
 
 
+def reflow(text: str) -> str:
+    """Join the lines of each paragraph of wrapped source text, so Markdown (which keeps single line breaks in
+    MLflow's UI) shows flowing paragraphs. Lists, tables and indented blocks keep their lines."""
+    keep = re.compile(r"\s*([-*|>]|\d+[.)])\s|\s{4}")
+    paras = text.strip().split("\n\n")
+    return "\n\n".join(p if any(keep.match(line) for line in p.splitlines()) else " ".join(p.split()) for p in paras)
+
+
 def _duration(s: float) -> str:
     return f"{s / 3600:.1f} h" if s >= 5400 else f"{s / 60:.0f} min" if s >= 90 else f"{s:.0f} s"
 
@@ -263,7 +271,7 @@ class TrainingRun:
             rows += [f"| {_cell(p['title'])} | {_cell(p['description'])} | {p['total_steps'] or ''} | {p['status']} |"
                      for p in self._parts.values()]
             out.append("### Parts\n\n" + "\n".join(rows))
-        out += [f"### {title}\n\n{body}" for title, body in self._notes]
+        out += [f"### {title}\n\n{reflow(body)}" for title, body in self._notes]
         if self._gates:
             rows = ["| Gate | Status | Value | Threshold | What it checks |", "|---|---|---|---|---|"]
             rows += [f"| {_cell(n)} | **{g['status']}** | {'' if g['value'] is None else g['value']} | "

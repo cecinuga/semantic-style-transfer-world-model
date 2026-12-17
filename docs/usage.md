@@ -1,9 +1,9 @@
 # Semantic STWM v1.0: usage guide
 
 How to install, get the data, train and stylise. For what the model is, how it works and why, read
-the [README](../README.md) first. Training runs are also tracked in MLflow: its own guide is
-[mlflow-usage.md](mlflow-usage.md). Run every command from the repository root: everything the
-model needs (code, dataset downloaders, the dashboard) is in this repository.
+the [README](../README.md) first. Training runs are tracked in MLflow, whose UI is the training
+dashboard: its own guide is [mlflow-usage.md](mlflow-usage.md). Run every command from the
+repository root: everything the model needs (code, dataset downloaders) is in this repository.
 
 **Contents:** [Quick start](#quick-start) · [Setup](#setup) · [Data](#data) ·
 [Training](#training-trainpy) · [Stylising](#stylising-stylizepy) · [Tests](#tests) ·
@@ -13,8 +13,9 @@ model needs (code, dataset downloaders, the dashboard) is in this repository.
 
 ```bash
 cd semantic-style-transfer-world-model
-uv sync --extra dev                          # PyTorch (CPU wheels), timm, OpenCV, scikit-learn, SciPy, the dashboard
+uv sync --extra dev                          # PyTorch (CPU wheels), timm, OpenCV, scikit-learn, SciPy, MLflow
 cp .env.example .env                         # optional: a Hugging Face token (Setup, below)
+uv run mlflow ui --backend-store-uri sqlite:///mlflow.db         # the dashboard, http://127.0.0.1:5000 (own terminal)
 
 uv run scripts/train.py decoder --config configs/smoke.toml      # 10 s on procedural data: the plumbing works
 uv run scripts/train.py semantic --config configs/smoke.toml --decoder checkpoints/smoke/decoder.pt
@@ -25,23 +26,21 @@ uv run scripts/get_paintings.py --categories all                 # art in 15 cat
 
 uv run scripts/train.py decoder                                  # D, once (skip it if you have a decoder.pt)
 uv run scripts/train.py semantic                                 # G, about 12 hours on a 4-core CPU
-uv run mlflow ui --backend-store-uri sqlite:///mlflow.db         # every run in MLflow: http://127.0.0.1:5000
 uv run scripts/stylize.py --video datasets/train/video/davis-bear.avi --style forest.jpg
 ```
 
-The smoke config uses random encoder weights: it proves that both stages, the dashboard and the
+The smoke config uses random encoder weights: it proves that both stages, MLflow tracking and the
 checkpoints work, and learns nothing. Every script prints its options with `--help`; the sections
 below are the same options, with notes.
 
 ## Setup
 
 ```bash
-uv sync --extra dev        # PyTorch (CPU wheels), timm, OpenCV, scikit-learn, SciPy, the dashboard, MLflow, pytest
+uv sync --extra dev        # PyTorch (CPU wheels), timm, OpenCV, scikit-learn, SciPy, MLflow, psutil, pytest
 cp .env.example .env       # optional, see below
 ```
 
-`stwm_utils` is imported straight from the repository, and the dashboard's logger in
-[`training-dashboard/python`](../training-dashboard/python) is installed as an editable package. With an
+`stwm` and `stwm_utils` are imported straight from the repository; nothing is installed from it. With an
 NVIDIA GPU, delete the two `pytorch-cpu` lines under `[tool.uv.sources]` in `pyproject.toml` first,
 then pass `--device cuda` to `stylize.py` and `--set run.device=cuda` to `train.py`.
 
@@ -53,15 +52,16 @@ they are needed. Two optional settings, read from `.env`:
 | `HF_TOKEN` | Hugging Face access token, used only when the weights are not cached yet |
 | `HF_HUB_CACHE` | where downloaded weights are kept (default `~/.cache/huggingface/hub`) |
 
-**Dashboard.** Build the UI once, then serve the runs and open http://localhost:6006:
+**Dashboard.** The MLflow UI shows every training run, also while it trains:
 
 ```bash
-cd training-dashboard/web && npm ci && npm run build && cd ../..    # once; needs Node.js
-uv run trainboard serve --logdir runs
+uv run mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5000    # then open http://127.0.0.1:5000
 ```
 
-The [dashboard's README](../training-dashboard/README.md) has the rest (`--root` to watch several
-projects at once, the logging API).
+The UI opens in its *GenAI* view: click **Model training** at the top left once (it is remembered).
+[mlflow-usage.md](mlflow-usage.md) explains where each thing is (the description that explains a
+stage, the charts with auto-refresh, the gates, the pictures, CPU and memory), and how to send runs
+from several machines to one MLflow server.
 
 ## Data
 
@@ -130,7 +130,7 @@ uv run scripts/train.py semantic --decoder path/to/another/decoder.pt
 uv run scripts/train.py semantic --set semantic.steps=5000 --set semantic.batch=8
 uv run scripts/train.py semantic --resume checkpoints/semantic/RUN/last.pt
 uv run scripts/train.py semantic --mlflow configs/mlflow-desktop.yaml   # runs to another MLflow store or server
-uv run scripts/train.py semantic --no-mlflow                               # the dashboard alone
+uv run scripts/train.py semantic --no-mlflow                               # untracked: events on the console
 ```
 
 | Option | Default | What it does |
@@ -139,9 +139,9 @@ uv run scripts/train.py semantic --no-mlflow                               # the
 | `--config PATH` | `configs/semantic.toml` | the config; every key and its default is in `stwm/config.py` and `stwm_utils/config.py` |
 | `--set KEY=VALUE` | | override one config value (repeatable) |
 | `--decoder PATH` | `checkpoints/decoder.pt` | `semantic`: the decoder checkpoint that gives the encoder, the latent statistics and D |
-| `--resume PATH` | | continue a stage from its `last.pt`, in the same dashboard run and the same MLflow run |
+| `--resume PATH` | | continue a stage from its `last.pt`, in the same MLflow run |
 | `--mlflow PATH` | `configs/mlflow.yaml` | MLflow settings: where runs go, the experiment, what to log ([mlflow-usage.md](mlflow-usage.md) has every key) |
-| `--no-mlflow` | off | train without MLflow, with the trainboard dashboard alone |
+| `--no-mlflow` | off | train untracked: the stage prints its events on the console and records nothing |
 
 The decoder stage trains D to turn the frozen encoder's latents back into frames, and writes
 `checkpoints/decoder.pt` (encoder spec, latent statistics, D), the file the semantic stage starts
@@ -153,9 +153,9 @@ trains. It writes `checkpoints/semantic/RUN/last.pt` (everything, to resume) eve
 `ckpt_every` steps and `checkpoints/semantic.pt` (what inference needs: encoder spec, statistics,
 D, the averaged G) at every evaluation.
 
-Each stage is also one MLflow run that receives everything the dashboard shows: the config as
-params, every metric at its step, the gates as tags, the pictures, and at the end the stage's
-checkpoint. By default runs go to `mlflow.db` and `mlruns/` in the repository root; [mlflow-usage.md](mlflow-usage.md)
+Each stage is one MLflow run: the config as params, every metric at its step, the gates as tags,
+a description that explains the stage and its metrics, the pictures, the machine's CPU and memory,
+and at the end the stage's checkpoint. By default runs go to `mlflow.db` and `mlruns/` in the repository root; [mlflow-usage.md](mlflow-usage.md)
 explains the settings, a shared tracking server, and what it costs (about 0.1% of the training time
 and 190 MB of RAM).
 
@@ -165,7 +165,7 @@ The config sections and their keys:
 |---|---|---|
 | `run.flush_denormal` | false (`true` in `configs/semantic.toml`) | treat subnormal floats as 0 on the CPU: same losses, 2.5 times faster late in a semantic run |
 | `data.crop` | 128 | training crop in pixels (a multiple of 8) |
-| `data.val_videos` | 2 | whole videos held out for the dashboard's numbers |
+| `data.val_videos` | 2 | whole videos held out for the validation numbers |
 | `latents.scales` | `[128, 176]` | short sides every image and frame is encoded at; each at least `data.crop` |
 | `latents.art_dirs` | `["datasets/train/styles"]` | art folders, one subfolder per category |
 | `latents.frame_step` | 2 | keep every n-th video frame |
@@ -195,7 +195,7 @@ The config sections and their keys:
 | `semantic.content_video_ratio`, `semantic.target_art_ratio` | 0.5, 0.8 | where content and worlds come from |
 | `semantic.log_every`, `eval_every`, `sample_every`, `ckpt_every` | 10, 500, 1000, 1000 | steps |
 | `semantic.val_items` | 8 | held-out crops for numbers and pictures (3 held-out worlds) |
-| `semantic.gate_rec`, `gate_world_effect`, `gate_moved`, `gate_drift` | 0.7, 0.05, 0.2, 0.15 | the dashboard's pass gates |
+| `semantic.gate_rec`, `gate_world_effect`, `gate_moved`, `gate_drift` | 0.7, 0.05, 0.2, 0.15 | the pass gates (MLflow tags `gate.*`) |
 
 ## Stylising: `stylize.py`
 
@@ -252,11 +252,10 @@ The same as `[stylize]` keys in a config: `cutoff_fraction`, `background_fractio
 ```bash
 uv run pytest                                 # about a minute: synthetic data, random weights, no download
 uv run pytest tests/test_world.py -x          # one file while fixing
-uv run pytest training-dashboard/python/tests # the dashboard's logger and server only
+uv run pytest tests/test_tracking.py          # MLflow tracking only, on a throw-away store
 ```
 
-`uv run pytest` runs both suites, `tests/` and the dashboard's. Nothing outside the repository is
-needed; the downloaders are tested against a local fake server.
+Nothing outside the repository is needed; the downloaders are tested against a local fake server.
 
 ## Larger video
 
@@ -281,13 +280,12 @@ same cache.
 | `stwm/critics.py` | the world critic and the patch critic |
 | `stwm/augment.py` | adaptive augmentation for the critics |
 | `stwm/latents.py` | the latent cache and the crop sampler |
-| `stwm/semantic.py` | the training stage, its dashboard metrics and gates |
+| `stwm/semantic.py` | the training stage, its metrics and gates |
 | `stwm/pipeline.py` | inference |
 | `stwm/config.py` | the config sections of the semantic part |
-| `stwm_utils/` | the parts the semantic step builds on: `encoders.py` (the frozen encoder), `decoder.py` and `training.py` (D and its stage), `tree.py` and `memberships.py` (the entity tree and soft memberships), `flow.py`, `data.py`, `metrics.py`, `colour.py`, `transfer.py` (Gaussian transport, the decoder stage's preview), `config.py` (the general config sections), `tracking.py` (MLflow: the settings, and the mirror of each stage's dashboard run) |
-| `training-dashboard/` | trainboard: the logger every stage writes to (`python/`) and the web page that shows its runs (`web/`) |
+| `stwm_utils/` | the parts the semantic step builds on: `encoders.py` (the frozen encoder), `decoder.py` and `training.py` (D and its stage), `tree.py` and `memberships.py` (the entity tree and soft memberships), `flow.py`, `data.py`, `metrics.py`, `colour.py`, `transfer.py` (Gaussian transport, the decoder stage's preview), `config.py` (the general config sections), `tracking.py` (MLflow: the settings, and the run every stage writes to) |
 | `configs/` | `semantic.toml` (the defaults), `smoke.toml` (the plumbing check), `mlflow.yaml` (MLflow tracking) |
 | `docs/` | this guide, [mlflow-usage.md](mlflow-usage.md), [open-problems.md](open-problems.md) |
 | `scripts/` | `train.py`, `stylize.py`, and the downloaders `get_davis.py`, `get_paintings.py` (with `art_categories.toml`) |
 | `tests/` | the test suite |
-| `datasets/`, `checkpoints/`, `runs/`, `cache/`, `outputs/` | data, weights, dashboard runs, the latent cache and results; none of them in git |
+| `datasets/`, `checkpoints/`, `cache/`, `outputs/`, `mlflow.db`, `mlruns/` | data, weights, the latent cache, results and the MLflow store; none of them in git |

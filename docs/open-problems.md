@@ -166,8 +166,8 @@ make resume exact.
 
 ## 9. The generator loss is shown as a progress signal
 
-The dashboard puts the generator loss among its headline charts with "lower is better". In an
-adversarial setup its value mostly tracks the critics' margin, so it rose through the first run for
+The run's description lists the generator loss with "lower is better" (the dashboard used before
+MLflow also put it among its headline charts). In an adversarial setup its value mostly tracks the critics' margin, so it rose through the first run for
 reasons unrelated to quality. The headline should be the held-out gates (with problem 3's
 correction) and the alignment of problem 1.
 

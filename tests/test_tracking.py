@@ -211,6 +211,7 @@ def bare_run(tmp, settings: MlflowSettings | None) -> TrainingRun:
 def test_the_run_on_known_inputs(tmp_path, capsys):
     s = settings_for(tmp_path)
     with bare_run(tmp_path, s) as run:
+        run.note("How to read it", "One wrapped\nparagraph.\n\n- a list\n- stays")
         run.add_model("Lin layer", torch.nn.Linear(3, 4))                  # 3 x 4 + 4 = 16 weights
         run.add_model("Frozen", torch.nn.Linear(3, 4), trainable=False)
         run.add_model("Closed form", 0, trainable=False)
@@ -232,6 +233,7 @@ def test_the_run_on_known_inputs(tmp_path, capsys):
     note = r.data.tags["mlflow.note.content"]
     assert "| Loss is low | **pass** | 0.25 | loss < 0.5 | A toy gate. |" in note
     assert "| Lin layer |  | 16 | 16 |" in note and "A random picture." in note
+    assert "### How to read it\n\nOne wrapped paragraph.\n\n- a list\n- stays" in note
     out = capsys.readouterr()
     assert "bare: Stage 'train' started." in out.out
     assert "Non-finite value (NaN or inf) for bad at step 0." in out.err

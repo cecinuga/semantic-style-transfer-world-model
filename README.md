@@ -134,24 +134,21 @@ Because the encoder is frozen, every image and every kept video frame is encoded
 scales (128 and 176 pixels on the short side), and cached as float16 latents with their flows; the
 training loop never runs the encoder. Crops are taken straight from the cache.
 
-**On the dashboard** (trainboard) the stage logs every loss, both critics' logits on real, fake and
-mismatched latents, the augmentation probability, and four held-out gates, evaluated on the averaged
-G: rebuild ratio below 0.7 (G puts back real detail), world effect above 0.05 (G listens to the
-code; 0 at initialisation), the share of the distance to the target world closed (sliced Wasserstein
-on latent cells, beside the share the shift alone closes), and drift of the kept bands below 0.15,
-beside the drift that the content's own detail would bring (0.38 on the held-out set: L - L² is not
-0, so even a perfect rebuild moves the kept bands; a gate below that line asks G to write quieter
-detail than real images have).
-A picture every 1,000 steps shows held-out crops, their random entities, the rebuild, and the content
-moved into three held-out worlds.
-
-**In MLflow** every stage is also one run, a mirror of the dashboard's: the config as params, every
-metric at its training step, the gates as tags, the pictures, the git commit, and the final
-checkpoint as an artifact. The dashboard explains a run while it trains; MLflow keeps every run of
-every machine in one searchable store, so runs with different settings can be compared side by side
-and a checkpoint can be fetched by its numbers. The mirror leaves training bit-identical and costs
-about 0.1% of a step's time and 190 MB of RAM; the [MLflow guide](docs/mlflow-usage.md) has the
-details.
+**In MLflow**, whose web UI is the training dashboard, the stage is one run. It logs every loss,
+both critics' logits on real, fake and mismatched latents, the augmentation probability, and four
+held-out gates, evaluated on the averaged G: rebuild ratio below 0.7 (G puts back real detail),
+world effect above 0.05 (G listens to the code; 0 at initialisation), the share of the distance to
+the target world closed (sliced Wasserstein on latent cells, beside the share the shift alone
+closes), and drift of the kept bands below 0.15, beside the drift that the content's own detail
+would bring (0.38 on the held-out set: L - L² is not 0, so even a perfect rebuild moves the kept
+bands; a gate below that line asks G to write quieter detail than real images have). A picture every
+1,000 steps shows held-out crops, their random entities, the rebuild, and the content moved into
+three held-out worlds. The run also holds the config as params, the gates as tags, the git commit,
+the machine's CPU and memory, the final checkpoint, and a description that explains the stage, its
+gates and what each metric means. MLflow keeps every run of every machine in one searchable store,
+so runs with different settings can be compared side by side and a checkpoint can be fetched by its
+numbers. Tracking leaves training bit-identical and costs about 0.1% of a step's time and 190 MB of
+RAM; the [MLflow guide](docs/mlflow-usage.md) has the details.
 
 ## The model in numbers
 
@@ -265,10 +262,9 @@ Everything the model needs to train and run is here; nothing is read from outsid
 generator, the critics, the latent cache, the semantic stage and the inference pipeline.
 [`stwm_utils/`](stwm_utils) holds the parts the semantic step builds on: the encoder, the decoder
 and its training stage, data reading, optical flow, metrics, the entity tree and the soft
-memberships, and the MLflow mirror. [`scripts/`](scripts) trains, stylises and downloads the two
-datasets (DAVIS clips and the art). [`training-dashboard/`](training-dashboard) is trainboard, the
-file-based logger every stage writes to, with the web page that shows its runs. Data, checkpoints,
-runs and caches stay in `datasets/`, `checkpoints/`, `runs/` and `cache/`, none of them in git.
+memberships, and the MLflow tracking every stage writes to. [`scripts/`](scripts) trains, stylises
+and downloads the two datasets (DAVIS clips and the art). Data, checkpoints, caches and the MLflow
+store stay in `datasets/`, `checkpoints/`, `cache/`, `mlflow.db` and `mlruns/`, none of them in git.
 
 ## References
 
@@ -297,7 +293,7 @@ default; any wider licence chosen with `--licenses` needs the attribution record
 
 ## How it was tested
 
-* **Unit tests with known answers** (70 tests, synthetic data, random weights, about a minute): the world
+* **Unit tests with known answers** (74 tests, synthetic data, random weights, about a minute): the world
   code is each channel's mean and log spread; the shift lands exactly on the target code; the
   low-pass keeps constants, does not leak across entities and removes detail finer than the cutoff;
   the projection returns the kept bands when G writes nothing, cannot change an entity's mean, and
@@ -310,9 +306,11 @@ default; any wider licence chosen with `--licenses` needs the attribution record
   an entity's thickness and the background are found on known label maps; strength 0 without the
   shift decodes the input exactly; results are deterministic; worker processes give the same entity
   labels as one process, in order and with no more jobs handed out than workers.
-* **MLflow tracking** (14 of those tests, on a throw-away SQLite store): MLflow holds every metric the
-  dashboard holds, at the same steps and with the same values; the gates, the config, the pictures
-  and the checkpoint arrive; both stages trained with MLflow on give weights bit-identical to the same
+* **MLflow tracking** (18 of those tests, on a throw-away SQLite store): MLflow holds every value the
+  stages log, at the same steps; the gates, the config, the model sizes, the description, the
+  pictures and the checkpoint arrive; on known inputs, a layer of 16 weights is logged as 16, a NaN
+  is reported and not logged, and two logs 20 steps and 10 s apart give "2.00 steps/s, about 40 s
+  left"; the system metrics arrive; both stages trained with MLflow on give weights bit-identical to the same
   run without it; a resumed stage continues the same MLflow run; a stage that fails or is stopped
   closes its run as FAILED or KILLED; a store that stops answering mid-run does not stop training; a
   store that cannot be reached stops the stage before it trains. Also checked by hand against a real
@@ -328,13 +326,15 @@ default; any wider licence chosen with `--licenses` needs the attribution record
   fixed-seed training step within float32 rounding (2.4e-6 absolute), the same entity labels and memberships,
   and output frames equal except 0.002% of values that differ by one level (float32 rounding in the
   low-pass and in G's channels-last layout).
-* **The first run's fixes** (critics' view, ADA's r on the dashboard, flushing subnormals) were
+* **The first run's fixes** (critics' view, logging ADA's r, flushing subnormals) were
   checked against the code before them: with the defaults, all 98 logged values of the first 61
   steps of the real configuration are bit-identical to the original run's.
-* **The general code** (`stwm_utils`, the downloaders, the dashboard) has 56 tests of its own (47,
-  plus 9 for the dashboard), the downloaders against a fake server among them. When it moved into this repository, a golden master
-  of both smoke stages and a stylisation (every logged value, the weights of D and G, the stylised
-  frames and their scores) was byte-identical before and after.
+* **The general code** (`stwm_utils` and the downloaders) has 47 tests of its own, the downloaders
+  against a fake server among them. When it moved into this repository, a golden master of both
+  smoke stages and a stylisation (every logged value, the weights of D and G, the stylised frames
+  and their scores) was byte-identical before and after. When MLflow replaced the project's own
+  dashboard, the same golden master, with MLflow on, gave the same metrics, gates, pictures and
+  checkpoint files in MLflow, and the same weights, frames and scores.
 
 **To reproduce:** set up the repository, fill `datasets/train/styles` and `datasets/train/video`,
 train the decoder (or reuse a decoder checkpoint), run the smoke config, then the semantic stage and stylisation, all as in
