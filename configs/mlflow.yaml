@@ -1,0 +1,30 @@
+# MLflow tracking for scripts/train.py: every stage's dashboard run is mirrored to one MLflow run.
+# Every key is optional; the defaults and what each does are in stwm/tracking.py (MlflowSettings) and
+# docs/mlflow-usage.md. Use another file with --mlflow PATH, or train without MLflow with --no-mlflow.
+
+enabled: true
+
+# Where runs go. A database file next to this folder needs no server; http://host:5000 sends them to an
+# MLflow server (docs/mlflow-usage.md, "A tracking server"). MLFLOW_TRACKING_URI, when set, wins over this line.
+tracking_uri: sqlite:///mlflow.db
+
+# The experiment that groups the runs. MLFLOW_EXPERIMENT_NAME, when set, wins over this line.
+experiment: semantic-style-transfer-world-model
+
+# Where a NEW experiment keeps its files (pictures, checkpoints, events.log): a folder, s3://..., or empty for the
+# store's default (./mlruns in the folder train.py runs from with a database file, the server's own store with a
+# server). It is fixed when the experiment is created: changing it later moves nothing.
+artifact_location: ""
+
+# Empty = the trainboard run id (e.g. 20261217-210512-semantic), so both dashboards name a run the same way.
+run_name: ""
+
+# Tags added to every run, to filter and group runs in the MLflow UI.
+tags:
+  model: sstwm-v1.0
+
+images: true                 # the stages' preview pictures, with a step slider
+checkpoints: inference       # none | inference (<ckpt_dir>/<stage>.pt) | all (also last.pt, to resume elsewhere)
+async_logging: false         # true = metrics are queued and sent by a background thread
+system_metrics: false        # MLflow's own CPU / RAM / disk charts (needs psutil; trainboard samples them already)
+telemetry: false             # false = MLflow does not send anonymous usage data to its developers
