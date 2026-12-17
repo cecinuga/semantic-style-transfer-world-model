@@ -1,0 +1,321 @@
+# Semantic STWM v1.0: turning each object into its analogue in another world
+
+**Give a clip and a reference image that picks a world (a forest, a medieval town, a cyberpunk city).
+Every object of the clip keeps its place, its size and its outline, and a small convolutional
+generator redraws what is inside it as something that belongs to that world: a street lamp in a
+forest becomes a tree, a car in a medieval world becomes a carriage. No labels, no pairs, no
+attention, no diffusion: one forward pass per frame on a CPU.**
+
+[STWM v0.1](../style-transfer-world-model.v0.1) and [v0.2](../style-transfer-world-model.v0.2) move a
+clip's latent features toward a painting's with closed-form affine maps, one for the whole clip or
+one per entity. An affine map can change colour, contrast and texture energy, but not what a thing
+*is*: the output's covariance at any offset is the input's, transformed the same way everywhere, so
+a lamp stays a lamp painted in the forest's colours. Semantic STWM keeps the frozen encoder and the
+trained decoder of v0.1 and puts a learned step between them, the first one in STWM that can invent
+content. This version is the training infrastructure and the inference pipeline for that step. **It
+has not been trained on real data yet**: the numbers below are its size and its cost, not its
+quality.
+
+This page explains what the model does, why each part is built the way it is, what it costs, and what
+was tested. The commands live in the [usage guide](docs/usage.md); the design and the probes that
+shaped it are in the research notes that preceded this version.
+
+**Contents:** [The problem](#the-problem) · [Original ideas](#original-ideas) ·
+[How it works](#how-it-works) · [How it learns](#how-it-learns) ·
+[The model in numbers](#the-model-in-numbers) · [Data](#data) · [Resolution](#resolution) ·
+[What is not done yet](#what-is-not-done-yet) · [References](#references) ·
+[How it was tested](#how-it-was-tested)
+
+## The problem
+
+"Turn the lamp into a tree" is two questions at once. *Where* the object is and how big it is must
+survive; *what* it is must come from the reference's world, which never shows a lamp. The second
+part is a prior over objects given a world, p(object | world), and nothing closed-form provides it:
+it has to be learned from images in which objects and worlds occur together, without labels.
+
+Three constraints shape the answer:
+
+* The reference only picks a world. It does not have to contain the analogue object; the model has
+  to imagine it.
+* No attention, no transformers, no diffusion denoising. Convolutions and closed-form steps only.
+* A desktop CPU and a few GB of RAM, for training and for inference.
+
+The way through is to **destroy, then regenerate**: remove from each object the detail that says
+what it is, keep the coarse structure that says where it is and how it is shaped, and let a
+generator conditioned on the world fill the removed detail back in. How much is removed is the knob
+between "same object, new style" and "new object, same silhouette".
+
+## Original ideas
+
+These are this project's own, and untested until the model is trained and measured:
+
+* **Destroy-then-regenerate per entity, in latent space.** A low-pass inside each entity's soft mask
+  (normalised convolution) removes the object's identity but keeps its outline exactly; the
+  generator writes only the bands above the cutoff.
+* **The cutoff scales with each object.** One cutoff per entity, a fraction of its thickness:
+  about 1/20 of the width keeps parts (car → carriage), about 1/4 keeps only the outline
+  (lamp → tree). The background is an entity of its own with its own fraction.
+* **Move the mean first.** The high-pass I − L has zero response at frequency 0, so the generator
+  cannot change an entity's mean at all; a closed-form channel shift (AdaIN, the diagonal case of
+  v0.1's transport) moves the means to the world before the low-pass.
+* **Shape exactness as a projection.** The output is s + g − fixed · L g: on cells marked fixed
+  the generator's coarse bands are projected away, in a slack band around outlines they are not, so
+  the outline may move by a set number of cells. Both are inference settings.
+* **An orderless world code.** The reference enters only as the mean and log standard deviation of
+  each latent channel (384 numbers), through FiLM: it can say what kind of world, never where things
+  are, so the layout can only come from the clip.
+
+## How it works
+
+At inference, for a clip and one or more reference images:
+
+1. **Encode.** The frozen encoder (ConvNeXt-V2 Tiny, FCMAE weights, stages 0-1) turns every frame
+   into 192 channels at 1/8 resolution, standardised with the decoder checkpoint's statistics. The
+   references are encoded the same way and pooled into one world code w.
+2. **Entities.** A Ward merge tree over windows of 16 frames (cells joined to their neighbours and,
+   along the optical flow, to the next frame), cut at its most persistent level, ids linked from
+   window to window, then softened by a random walk and averaged along the flow. This is v0.2's
+   entity machinery, now shared in `utils/`. The windows' trees do not depend on each other, so
+   `workers` processes can build them at once; the linking stays in order, so the labels are the
+   same for any number of workers. The **background** is the entity that holds most of the frame's
+   border over the clip.
+3. **Cutoffs.** Each entity's thickness is twice its largest distance to another entity or to the
+   frame edge, the median over the frames where it appears. Its cutoff is `cutoff_fraction` times
+   that (the background uses `background_fraction`), clamped to 0.5-8 cells. One number per entity
+   per clip, so the cutoff cannot flicker.
+4. **Shift.** Each channel of the clip is moved from the clip's mean and spread to the world's (one
+   set of statistics per clip).
+5. **Keep the coarse bands.** Per entity, a normalised convolution: L z = Σ_k m_k (g_k ∗ (m_k z)) /
+   (g_k ∗ m_k), with m_k the entity's soft mask and g_k a Gaussian of its cutoff. Each entity is
+   averaged only with itself, so the outline does not melt into the background. The Gaussian is
+   separable, so it is applied as two small matrix products (along the rows, then the columns) on
+   the masked latents and the mask together, one entity at a time: the memory does not grow with
+   the number of entities.
+6. **Generate.** G reads the kept bands, three guide maps (log cutoff, outlines, fixed cells) and the
+   world code, and writes g. The projection keeps G's coarse bands out of the fixed cells; `slack`
+   frees a band of cells around each outline; `strength` blends from the shifted input (0) to the full
+   result (1).
+7. **Decode.** v0.1's causal decoder, frame by frame; an optional Lab colour finish toward the first
+   reference.
+
+Every hard decision (the tree cuts, the background, the cutoffs) is taken once per window or once
+per clip; what changes from frame to frame (memberships) is soft. Downsampling in G and in the
+critics is blurred first.
+
+**The generator G** is a stack of ConvNeXt blocks (7 × 7 depthwise convolution, LayerNorm, pointwise
+MLP) whose normalised features are scaled and shifted by the world code (FiLM). Its head is
+initialised to zero, so at step 0 it writes nothing and the output is exactly the kept bands. It can
+have several resolution levels joined by blurred stride-2 steps and bilinear upsampling with skips;
+the default has one level of 6 blocks at width 128, whose receptive field (37 cells, 296 pixels)
+covers a whole 128-pixel training crop.
+
+## How it learns
+
+Training never sees a label or a pair. Each item takes a content crop z of one image or video frame,
+its own world code (from another crop of the same image), random soft entities with random cutoffs
+(smooth noise through a softmax, so G learns the projection for any shape), and a target world
+(another image, its code from another crop, and a few reference patches). The terms:
+
+| Term | What it asks | Why |
+|---|---|---|
+| Rebuild (weight 10) | with its own world code, G must restore the latent the low-pass blurred | the only term with a target; keeps G honest about content (MUNIT's ratio) |
+| World critic (1) | with another image's code, the output must pass a projection critic C(z, w) as a real latent of that world | the learned stand-in for p(object \| world); the critic also sees real latents with the wrong code, counted only when the two codes are far apart |
+| Patch critic (1) | the output's patches must pass as patches of the target image, given other patches of it | Swapping Autoencoder's co-occurrence critic: pulls G toward the image's motifs, which the code is too coarse to carry |
+| Code recovery (1) | the output's channel spreads must match the world code's | the mean half holds by construction; this checks the other half |
+| Temporal (1) | between two neighbouring frames, what changes in the output, motion aside, is what changed in the input | video steadiness, along DIS optical flow measured once at latent resolution |
+
+The critics are trained with the non-saturating loss and a lazy R1 penalty (every 16 steps), and see
+augmented latents (shifts and cutouts only, with an adaptive probability, as ADA): colour jitter
+would change the world, and flips are not safe because the encoder's channels are not
+mirror-symmetric. G's weights are also averaged (0.999); the average is what inference uses.
+An option (`critic.sees = "detail"`) shows both critics only the band G writes, z - L z with the
+item's entities, for real and generated latents alike; see the first training run below for why.
+
+Because the encoder is frozen, every image and every kept video frame is encoded once, at two
+scales (128 and 176 pixels on the short side), and cached as float16 latents with their flows; the
+training loop never runs the encoder. Crops are taken straight from the cache.
+
+**On the dashboard** (trainboard) the stage logs every loss, both critics' logits on real, fake and
+mismatched latents, the augmentation probability, and four held-out gates, evaluated on the averaged
+G: rebuild ratio below 0.7 (G puts back real detail), world effect above 0.05 (G listens to the
+code; 0 at initialisation), the share of the distance to the target world closed (sliced Wasserstein
+on latent cells, beside the share the shift alone closes), and drift of the kept bands below 0.15,
+beside the drift that the content's own detail would bring (0.38 on the held-out set: L - L² is not
+0, so even a perfect rebuild moves the kept bands; a gate below that line asks G to write quieter
+detail than real images have).
+A picture every 1,000 steps shows held-out crops, their random entities, the rebuild, and the content
+moved into three held-out worlds.
+
+## The model in numbers
+
+| Component | Role | Parameters | Weights | Learns from data? |
+|---|---|---:|---:|---|
+| **E**, encoder | frames and references → 192 channels at 1/8 | 1,241,088 | 4.7 MB | no: frozen open weights, as v0.1 |
+| **D**, decoder | latents → frames, causal | 1,267,459 | 4.8 MB | yes, v0.1's decoder stage and checkpoint |
+| World code, shift, low-pass, projection | the closed-form steps | 0 | | no |
+| Entities, cutoffs, memberships | Ward trees, optical flow, random walk | 0 | | no |
+| **G**, generator | writes the bands above each cutoff | 1,128,512 | 4.5 MB | **yes**, this stage |
+| C, world critic | training only | 584,577 | 2.3 MB | yes, discarded after training |
+| P, patch critic | training only | 303,361 | 1.2 MB | yes, discarded after training |
+| **At inference** | E + D + G | **3.64 M** | **14 MB** | 2.40 M trained |
+
+A deeper G for larger crops (levels of widths 128 and 192 with 2 and 4 blocks) has 2,111,104
+parameters and a receptive field of 65 cells.
+
+**Cost, measured** on a 4-core cloud CPU (Intel Xeon at 2.3 GHz, PyTorch 2.15), with the real
+encoder and v0.1's decoder:
+
+* Training: 0.57 s per step of 16 crops at 128 pixels (28 crops per second), 2.0 GB peak RAM. The
+  default 50,000 steps would take about 8 hours. Building the latent cache for 10 videos (60 kept
+  frames each) and 37 paintings at both scales took 27 s.
+* Inference at 480p (first 32 frames of DAVIS paragliding): 1.36 s per frame (encoding 0.27, entities
+  0.68, generator and decoder 0.41), 2.7 GB peak RAM. With 4 workers for the entity trees: 1.06 s
+  per frame (entities 0.38), and each worker holds one window's tree, about 0.8 GB more. At the
+  default size (176 pixels, the largest training scale): 0.14 s per frame, 1.2 GB.
+* Working memory at 480p, 8 frames at a time: G +0.38 GB; the per-entity low-pass +0.28 GB, the
+  same for 5 entities or 12.
+
+## Data
+
+Content comes from video (DAVIS 2017 clips, as v0.1) and from art; worlds come mostly from art
+(80% of target worlds by default). The art is a new, larger set: `get_paintings.py --categories`
+fills `datasets/art/<category>/` with open-access images in 15 categories (medieval, renaissance,
+baroque, romanticism, ukiyo-e, impressionism, post-impressionism, art nouveau, modernism,
+surrealism, retro, sixties, eighties, retro-futurism, cyberpunk), 300 each by default. Older art
+comes from the Art Institute of Chicago and the Cleveland Museum of Art (CC0); museums hold almost
+nothing public domain made after about 1930, so the modern categories come from Openverse,
+restricted by default to CC0 and the public domain mark. Every image is kept once across all
+categories, the DAVIS test paintings are excluded, and each folder's SOURCES.csv records source,
+licence, landing page and attribution. Categories are sampled equally often in training, so a small
+one is not drowned by a large one. The existing 600 Art Institute paintings are read as one more
+category.
+
+## Resolution
+
+Resolution lives in three settings: the training crop (`data.crop`, 128 pixels), the scales the
+cache is built at (`latents.scales`, 128 and 176), and the size inference runs at
+(`stylize.frame_size`, by default the largest training scale). Everything else is fully
+convolutional and works at any size. To train for larger video, raise the three together and give G
+another level (for example widths 128 and 192 with 2 and 4 blocks), so its receptive field grows
+with the frame; the cutoffs already follow each object's size in cells.
+
+## The first training run
+
+The default configuration (80 DAVIS videos, 948 paintings in 2 categories, seed 0) ran 23,740 of
+its 50,000 steps on a 4-core laptop CPU (Intel i5-1035G1) before it was stopped. It failed:
+
+* **The critics won.** From step 250 on, the augmentation probability sat at its cap of 0.8, the
+  world critic's logit on generated latents fell from -3.7 (step 2,000) to -9.4 (step 22,000) and
+  G's gradient norm rose from 24 to 110, so the generator loss rose from 14 to 26 while the rebuild
+  and code terms fell. On held-out data the rebuild ratio was 1.24 (worse than writing nothing),
+  the drift 0.56, and the output sat farther from the target world than the shift alone (0.34 of
+  the distance closed against 0.37). In the pictures, content turned into texture.
+* **Our reading:** the coarse bands of a generated latent are the content's, fixed by design, and a
+  critic that sees them can tell generated from real by layout alone; G's only answer is to write
+  detail loud enough to drown the layout. Untested beyond the probes below.
+* **The training slowed from 12 to 5 crops per second** as subnormal floats built up. Flushing them
+  to zero (`run.flush_denormal`) restored 12.6 crops per second, resumed from the step-23,000
+  checkpoint, with every logged loss of 80 steps bit-identical; it is on in `configs/semantic.toml`.
+
+Probes from scratch, seed 0, against the same run's first steps (one seed each: indications, not
+findings):
+
+| | baseline | R1 γ = 10 | critics see detail only |
+|---|---|---|---|
+| augmentation probability, steps 400-499 | 0.80 (cap) | 0.80 (cap) | 0.67 |
+| critic logit on generated, steps 400-499 | -6.8 | -6.3 | -3.0 |
+| G's gradient norm, steps 400-499 | 66 | 78 | 22 |
+| critic logit on generated, steps 1,250-1,499 | -5.0 | not run | -2.3 |
+| G's gradient norm, steps 1,250-1,499 | 54 | not run | 16 |
+| held-out at step 1,500: rebuild ratio, drift, distance closed | 1.03, 0.18, -0.26 | not run | 1.02, 0.14, -0.22 |
+
+A stronger R1 penalty changed nothing (it smooths the world critic only). Showing the critics only
+the detail band kept them from running away (ADA's r came back to its 0.6 target by step 1,500),
+but the held-out rebuild ratio still rose above 1, and by step 1,500 the pictures were as blurry
+and striped as the baseline's. It is one seed over 1,500 steps; it stays off by default.
+
+## What is not done yet
+
+* **A successful training run.** See the first run above: whether G learns analogues, rather than
+  texture, is still the open research question; the gates above are how it will be judged. Every
+  problem the first run left open, with its evidence and the experiment that would settle it, is in
+  [docs/open-problems.md](docs/open-problems.md).
+* **The art set.** The downloader is tested against a fake server only: the museum and Openverse
+  APIs were not reachable from the test environment. Openverse allows anonymous clients about 200
+  searches a day, so filling the modern categories may take more than one run.
+* **Baselines.** v0.1 and v0.2 on the same clips and worlds, and the shift alone (`strength 0`),
+  are the baselines the trained G has to beat, with two seeds or more.
+* **Speed.** The entity tree is still the slowest step at 480p, about half the time with one
+  worker: scikit-learn's Ward runs a Python loop over every merge (about 97,000 for a 16-frame
+  window at 480p), and over 40% of that time goes into comparing NumPy numbers in its heap. A rewrite in plain
+  Python with Python numbers in the heap was measured no faster (8.2 s against 9.2 s for one window),
+  so only compiled code would remove it.
+
+## The shared code
+
+What v1.0 shares with the other versions lives in [`utils/`](../utils): the encoder, the decoder and
+its training stage, data reading, optical flow, metrics, and, since this version, v0.2's entity tree
+and soft memberships (`stwm_utils.tree`, `stwm_utils.memberships`), moved there unchanged (v0.2's
+output is byte-identical).
+
+## References
+
+* Huang and Belongie, 2017. Arbitrary style transfer in real-time with adaptive instance
+  normalization (AdaIN).
+* Knutsson and Westin, 1993. Normalized and differential convolution.
+* Perez et al., 2018. FiLM: visual reasoning with a general conditioning layer.
+* Miyato and Koyama, 2018. cGANs with projection discriminator.
+* Huang et al., 2018. Multimodal unsupervised image-to-image translation (MUNIT).
+* Park et al., 2020. Swapping autoencoder for deep image manipulation.
+* Mescheder et al., 2018. Which training methods for GANs do actually converge? (R1.)
+* Karras et al., 2020. Analyzing and improving the image quality of StyleGAN (lazy regularisation);
+  Training generative adversarial networks with limited data (ADA).
+* Zhao et al., 2020. Differentiable augmentation for data-efficient GAN training.
+* Liu et al., 2022, and Woo et al., 2023. ConvNeXt; ConvNeXt V2 (FCMAE).
+* Zhang, 2019. Making convolutional networks shift-invariant again (blurred downsampling).
+* Ward, 1963. Hierarchical grouping to optimize an objective function.
+* Kroeger et al., 2016. Fast optical flow using dense inverse search (DIS).
+
+## Licences
+
+The encoder's weights (ConvNeXt-V2 FCMAE, from timm) are CC BY-NC 4.0, so a model built on them is
+for non-commercial use. DAVIS is for research use. Art Institute of Chicago and Cleveland Museum of
+Art images are CC0. Openverse images carry their own licence, CC0 or the public domain mark by
+default; any wider licence chosen with `--licenses` needs the attribution recorded in SOURCES.csv.
+
+## How it was tested
+
+* **Unit tests with known answers** (55 tests, synthetic data, random weights, about 25 s): the world
+  code is each channel's mean and log spread; the shift lands exactly on the target code; the
+  low-pass keeps constants, does not leak across entities and removes detail finer than the cutoff;
+  the projection returns the kept bands when G writes nothing, cannot change an entity's mean, and
+  writes everything in the slack band; outlines of two halves are where they should be and move
+  little when masks move little; the generator writes nothing at initialisation, ignores the code
+  until FiLM learns, and its measured impulse response matches its stated receptive field; the
+  latent cache is not recomputed, and its flow at latent resolution matches a known 8-pixel pan;
+  gradients reach only the module being trained; G overfits one batch (rebuild error below 15% of the
+  blur's); held-out numbers at initialisation are exactly rebuild ratio 1, world effect 0, drift 0;
+  an entity's thickness and the background are found on known label maps; strength 0 without the
+  shift decodes the input exactly; results are deterministic; worker processes give the same entity
+  labels as one process, in order and with no more jobs handed out than workers.
+* **The smoke run** (procedural data, random encoder, both stages and a resume, about 10 s) and the
+  scripts end to end on a synthetic clip.
+* **Real weights, plumbing only**: the semantic stage for 40 steps with the real encoder and v0.1's
+  decoder on 10 DAVIS training clips and 37 paintings, then stylisation of a held-out DAVIS clip at
+  176 and 480 pixels. These gave the costs above; they say nothing about quality.
+* **The speed-ups** (training 0.87 to 0.57 s per step; inference at 480p 1.49 to 1.36 s per frame,
+  1.06 with 4 tree workers; same machine, medians of 3 to 5 runs) were checked against the code
+  before them: every logged loss of the smoke run within 3e-5 relative, latents and losses of a
+  fixed-seed training step within float32 rounding (2.4e-6 absolute), the same entity labels and memberships,
+  and output frames equal except 0.002% of values that differ by one level (float32 rounding in the
+  low-pass and in G's channels-last layout).
+* **The first run's fixes** (critics' view, ADA's r on the dashboard, flushing subnormals) were
+  checked against the code before them: with the defaults, all 98 logged values of the first 61
+  steps of the real configuration are bit-identical to the original run's.
+* **The shared code**: the tests of `utils/` (including the downloader against a fake server), v0.1
+  and v0.2 pass; v0.2's output on a synthetic clip is byte-identical before and after its entity
+  code moved to `utils/`.
+
+**To reproduce:** set up the folder, fill `datasets/art` and `datasets/davis`, copy v0.1's decoder
+checkpoint (or train one), run the smoke config, then the semantic stage and stylisation, all as in
+the [usage guide](docs/usage.md).

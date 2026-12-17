@@ -1,0 +1,77 @@
+# A two-minute end-to-end check on procedural data with random encoder weights.
+# It proves the code runs and the dashboard fills in; it learns nothing useful.
+
+[run]
+logdir = "runs"
+ckpt_dir = "checkpoints/smoke"
+name = "smoke"
+
+[data]
+synthetic = true
+cache_dir = "cache"
+crop = 64                  # 8 x 8 latent cells
+clip_len = 4
+workers = 0
+
+[encoder]
+kind = "convnextv2"
+variant = "convnextv2_atto.fcmae"
+pretrained = false
+
+[decoder]
+widths = [80, 48, 32, 16]
+blocks = [2, 1, 1, 0]
+steps = 20
+batch_clips = 2
+stats_batches = 2
+warmup = 5
+log_every = 2
+eval_every = 10
+sample_every = 10
+ckpt_every = 10
+val_clips = 2
+
+[latents]
+scales = [64, 80]
+cache_dir = "cache/latents"
+max_frames = 12
+
+[entities]
+k_max = 2
+smooth = 1.5
+cutoff_max = 3.0
+slack_max = 1
+
+[generator]
+widths = [32, 48]          # two levels, so the smoke run covers the down / up path
+blocks = [1, 1]
+film_hidden = 32
+
+[critic]
+widths = [32, 48]
+blocks = [1, 1]
+patch = 4
+patch_width = 32
+patch_blocks = 1
+patch_hidden = 32
+patches = 2
+refs = 2
+
+[semantic]
+steps = 12
+batch = 4
+r1_every = 4
+aug_every = 2
+log_every = 2
+eval_every = 6
+sample_every = 6
+ckpt_every = 6
+val_items = 4
+
+[stylize]
+style_size = 64
+window = 4
+overlap = 1
+walk_steps = 4
+min_cells = 4
+max_entities = 4

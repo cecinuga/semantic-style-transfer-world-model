@@ -1,0 +1,63 @@
+# Semantic STWM v1.0: frozen open-weight encoder, the decoder trained by v0.1's stage, and the semantic generator G.
+# Every key and its default is in ../utils/stwm_utils/config.py ([run] to [transfer]) and stwm/config.py
+# ([latents] to [stylize]); override anything with --set key=value.
+
+[run]
+logdir = "runs"            # trainboard serve --logdir runs
+ckpt_dir = "checkpoints"
+seed = 0
+threads = 0                # 0 = all CPU cores
+device = "cpu"
+flush_denormal = true      # subnormal floats as 0: 2.5 times faster late in training, same losses (README)
+
+[data]
+# Videos for content (and for the decoder stage); the art comes from [latents] art_dirs and these paintings.
+video_dirs = ["datasets/train/video"]
+painting_dirs = ["datasets/train/styles"]       # decoder stage: paintings too
+test_video_dirs = ["datasets/test/video"]
+test_painting_dirs = ["datasets/test/styles"]
+
+val_videos = 2             # whole videos held out for the dashboard's numbers and pictures
+crop = 128                 # training crop in px: 16 x 16 latent cells
+frame_size = 256           # decoder stage only (cached frames)
+clip_len = 4
+workers = 2
+
+[encoder]
+kind = "convnextv2"        # frozen, FCMAE self-supervised
+variant = "convnextv2_tiny.fcmae"
+stage = 1                  # stages 0-1: 192 channels at 1/8, 1.24M parameters
+
+[decoder]                  # the same decoder stage and checkpoint as v0.1 and v0.2
+widths = [192, 128, 64, 32]
+blocks = [4, 2, 2, 0]
+steps = 20000
+batch_clips = 8
+lr = 1e-3
+noise_max = 0.3
+
+[latents]
+scales = [128, 176]        # every image and kept frame encoded at these short sides (px); each >= data.crop
+art_dirs = ["datasets/train/styles"]   # get_paintings.py --categories all: one folder per art category
+frame_step = 2
+max_frames = 300
+flows = true
+
+[entities]
+k_max = 3
+cutoff_min = 0.5
+cutoff_max = 6.0
+slack_max = 2
+p_slack = 0.3
+
+[generator]
+widths = [128]             # 128 px crops: one level of 6 blocks sees the whole 16 x 16 crop (37 cells)
+blocks = [6]               # for larger crops add a level, e.g. widths = [128, 192], blocks = [2, 4]
+
+[semantic]
+steps = 50000              # 7 to 14 hours on a 4-core CPU at 128 px (estimate; measure with the smoke run)
+batch = 16
+
+[stylize]
+cutoff_fraction = 0.1      # 0.05 keeps parts (car -> carriage), 0.25 keeps only outlines (lamp -> tree)
+slack = 0                  # exact outlines

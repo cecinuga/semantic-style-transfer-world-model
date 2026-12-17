@@ -1,0 +1,41 @@
+[project]
+name = "semantic-style-transfer-world-model"
+version = "1.0.0"
+description = "Semantic STWM v1.0: attention-free, label-free video style transfer that turns each object into its analogue in the style's world"
+readme = "README.md"
+# Its own project, not part of the repo-root one (which pins Python >= 3.14 and a local path dependency).
+requires-python = ">=3.11"
+dependencies = [
+    "torch>=2.4",
+    "torchvision>=0.19",          # only for the optional VICReg ResNet-50 encoder
+    "timm>=1.0",                  # the frozen ConvNeXt-V2 FCMAE encoder (weights from the Hugging Face hub)
+    "numpy>=1.26",
+    "opencv-python-headless>=4.9",
+    "trainboard",                 # the training dashboard, ../training-dashboard
+    "python-dotenv>=1.0",         # HF_TOKEN and HF_HUB_CACHE from .env (stwm_utils/hub.py)
+    "stwm-utils",                 # the code every STWM version shares, ../utils
+    "scikit-learn>=1.4",          # Ward linkage for the entity trees (stwm_utils/tree.py)
+    "scipy>=1.11",                # sparse random walks and entity matching (stwm_utils/memberships.py, tree.py)
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+trainboard = { path = "../training-dashboard/python", editable = true }
+stwm-utils = { path = "../utils", editable = true }
+# CPU-only PyTorch wheels: no multi-GB CUDA download on a machine without an NVIDIA GPU.
+# With a GPU, delete these two lines (PyPI's default wheels include CUDA).
+torch = [{ index = "pytorch-cpu" }]
+torchvision = [{ index = "pytorch-cpu" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
