@@ -35,13 +35,13 @@ from stwm_utils.decoder import CausalDecoder
 from stwm_utils.encoders import LatentStats, build_encoder
 from stwm_utils.metrics import sliced_w2
 from stwm_utils.scripting import grid_image
-from stwm_utils.training import describe_encoder, save_ckpt
+from stwm_utils.tracking import MlflowSettings
+from stwm_utils.training import begin_stage, describe_encoder, save_ckpt
 
 from .augment import AdaptiveP, augment
 from .critics import PatchCritic, WorldCritic, random_patches
 from .generator import Generator
 from .latents import CropSampler, build_bank, split
-from .tracking import MlflowSettings, begin_stage
 from .world import fixed_map, guide, lowpass, project, random_entities, shift, warp, world_code
 
 NOTE = """The generator G learns to imagine, for any world, the detail that world would put inside a shape.
@@ -71,7 +71,7 @@ CL = torch.channels_last
 
 def load_decoder(path: str | Path):
     """Encoder (frozen, rebuilt from its spec), latent statistics, decoder and the spec, from a checkpoint of the
-    decoder stage (v0.1 and v0.2 checkpoints work unchanged) or of the semantic stage."""
+    decoder stage or of the semantic stage."""
     ck = torch.load(path, map_location="cpu", weights_only=False)
     spec = ck["encoder_spec"]
     enc = build_encoder(**spec)
@@ -298,7 +298,7 @@ def train_semantic(cfg, decoder_ckpt: str = "checkpoints/decoder.pt", resume: st
                    mlflow: MlflowSettings | None = None) -> Path:
     """Stage 'semantic': encode the training images once, then train G against the two critics. Resumes from
     a last.pt checkpoint if given. With `mlflow` (configs/mlflow.yaml) the dashboard run is mirrored to MLflow
-    (stwm/tracking.py); None = trainboard alone. Returns the path of the inference checkpoint
+    (stwm_utils/tracking.py); None = trainboard alone. Returns the path of the inference checkpoint
     (checkpoints/semantic.pt)."""
     sc, ec, cc = cfg.semantic, cfg.entities, cfg.critic
     device, ck, run = begin_stage(cfg, "semantic", "Train the semantic generator G (semantic STWM v1.0, option A).",

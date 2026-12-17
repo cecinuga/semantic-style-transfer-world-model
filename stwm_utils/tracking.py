@@ -1,6 +1,6 @@
 """MLflow tracking for the training stages: every call a stage makes on its trainboard run is mirrored to MLflow.
 
-Why a mirror and not a replacement: trainboard (../training-dashboard) explains a run while it trains (what each
+Why a mirror and not a replacement: trainboard (training-dashboard/) explains a run while it trains (what each
 metric means, the pass gates, the stages still to come); MLflow keeps the runs of every machine in one searchable
 store, compares them side by side and keeps their files (pictures, checkpoints) next to their numbers. The stages
 keep writing to one object with trainboard's interface; `MlflowRun` hands each call to the trainboard run unchanged
@@ -40,18 +40,12 @@ import re
 import sys
 import time
 import traceback
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
 import yaml
-
-from stwm_utils import training as _shared
-
-# The shared begin_stage, kept before mirror_shared_stages can swap the module's attribute for ours.
-_shared_begin_stage = _shared.begin_stage
 
 CHECKPOINTS = ("none", "inference", "all")
 TAG_RUN_ID = "trainboard.run_id"
@@ -108,36 +102,6 @@ def load_mlflow_settings(path: str | Path) -> MlflowSettings:
     s.tracking_uri = os.environ.get("MLFLOW_TRACKING_URI") or s.tracking_uri
     s.experiment = os.environ.get("MLFLOW_EXPERIMENT_NAME") or s.experiment
     return s
-
-
-# ---------------------------------------------------------------------------------------------- opening a stage
-
-
-def begin_stage(cfg, stage: str, description: str, resume: str | None, mlflow: MlflowSettings | None = None):
-    """stwm_utils.training.begin_stage (seeds, threads, device, the checkpoint to resume from, the trainboard run),
-    with the run mirrored to MLflow when `mlflow` is given and enabled. Returns (device, checkpoint or None, run)."""
-    device, ck, run = _shared_begin_stage(cfg, stage, description, resume)
-    if mlflow is None or not mlflow.enabled:
-        return device, ck, run
-    return device, ck, MlflowRun(run, mlflow, stage, description, Path(cfg.run.ckpt_dir),
-                                 tags={"encoder": cfg.encoder.kind})
-
-
-@contextmanager
-def mirror_shared_stages(settings: MlflowSettings | None) -> Iterator[None]:
-    """Inside the block, the stages that live in ../utils (stwm_utils.training, e.g. the decoder stage) are mirrored
-    to MLflow too. They open their run through stwm_utils.training.begin_stage, a module this repository does not
-    hold, so the block swaps that function for `begin_stage` above and puts the original back on exit. Does nothing
-    when settings is None or disabled."""
-    if settings is None or not settings.enabled:
-        yield
-        return
-    _shared.begin_stage = lambda cfg, stage, description, resume: begin_stage(cfg, stage, description, resume,
-                                                                              settings)
-    try:
-        yield
-    finally:
-        _shared.begin_stage = _shared_begin_stage
 
 
 def _import_mlflow(settings: MlflowSettings):

@@ -1,5 +1,5 @@
-# Semantic STWM v1.0: frozen open-weight encoder, the decoder trained by v0.1's stage, and the semantic generator G.
-# Every key and its default is in ../utils/stwm_utils/config.py ([run] to [transfer]) and stwm/config.py
+# Semantic STWM v1.0: frozen open-weight encoder, the decoder D (trained once, then frozen) and the semantic generator G.
+# Every key and its default is in stwm_utils/config.py ([run] to [transfer]) and stwm/config.py
 # ([latents] to [stylize]); override anything with --set key=value.
 
 [run]
@@ -28,7 +28,7 @@ kind = "convnextv2"        # frozen, FCMAE self-supervised
 variant = "convnextv2_tiny.fcmae"
 stage = 1                  # stages 0-1: 192 channels at 1/8, 1.24M parameters
 
-[decoder]                  # the same decoder stage and checkpoint as v0.1 and v0.2
+[decoder]                  # the decoder stage: train.py decoder -> checkpoints/decoder.pt
 widths = [192, 128, 64, 32]
 blocks = [4, 2, 2, 0]
 steps = 20000

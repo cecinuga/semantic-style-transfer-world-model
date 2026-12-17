@@ -15,7 +15,7 @@ from conftest import ROOT, smoke_overrides
 import stwm_utils.training as shared
 from stwm.config import load_config
 from stwm.semantic import train_semantic
-from stwm.tracking import MlflowRun, MlflowSettings, load_mlflow_settings, mirror_shared_stages
+from stwm_utils.tracking import MlflowRun, MlflowSettings, load_mlflow_settings
 
 os.environ.setdefault("MLFLOW_DISABLE_TELEMETRY", "true")
 mlflow = pytest.importorskip("mlflow")
@@ -57,8 +57,7 @@ def train_both(tmp, s: MlflowSettings | None) -> tuple:
     cwd = os.getcwd()
     os.chdir(ROOT)
     try:
-        with mirror_shared_stages(s):
-            shared.train_decoder(load_config("configs/smoke.toml", over + DECODER_STEPS))
+        shared.train_decoder(load_config("configs/smoke.toml", over + DECODER_STEPS), mlflow=s)
         dec = tmp / "ck" / "decoder.pt"
         sem = train_semantic(load_config("configs/smoke.toml", over), str(dec), mlflow=s)
     finally:
@@ -107,18 +106,6 @@ def test_bad_settings_say_what_is_wrong(tmp_path, text, message):
     f.write_text(text)
     with pytest.raises(ValueError, match=message):
         load_mlflow_settings(f)
-
-
-def test_mirror_shared_stages_puts_the_original_back(tmp_path):
-    original = shared.begin_stage
-    with mirror_shared_stages(None):
-        assert shared.begin_stage is original
-    with mirror_shared_stages(settings_for(tmp_path, enabled=False)):
-        assert shared.begin_stage is original
-    with pytest.raises(RuntimeError), mirror_shared_stages(settings_for(tmp_path)):
-        assert shared.begin_stage is not original
-        raise RuntimeError
-    assert shared.begin_stage is original
 
 
 # ---------------------------------------------------------------------------------------------- the mirror

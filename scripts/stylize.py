@@ -14,7 +14,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from stwm.config import StylizeCfg, load_config  # noqa: E402  (importing stwm also finds ../utils)
+from stwm.config import StylizeCfg, load_config  # noqa: E402
 from stwm.pipeline import SemanticSTWM  # noqa: E402
 from stwm.semantic import draw_entities  # noqa: E402
 from stwm_utils.data import read_image, read_video, write_image, write_video  # noqa: E402
@@ -25,7 +25,7 @@ log = logging.getLogger("stylize")
 D = StylizeCfg()
 
 EXAMPLES = """examples:
-  uv run scripts/stylize.py --video ../datasets/davis/test/videos/davis-car-roundabout.avi --style medieval.jpg
+  uv run scripts/stylize.py --video datasets/test/video/davis-car-roundabout.avi --style medieval.jpg
   uv run scripts/stylize.py --image street.jpg --style forest.jpg --cutoff-fraction 0.05 0.1 0.25
   uv run scripts/stylize.py --video clip.avi --style a.jpg b.jpg c.jpg            # one world from three images
   uv run scripts/stylize.py --video clip.avi --style a.jpg --slack 2 --background-fraction 0.3

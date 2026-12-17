@@ -4,7 +4,7 @@ Every function works on standardised latents (B, C, h, w) and on entities given 
 (B, K, h, w) that sum to 1 over K at every cell (an unused entity is all zeros).
 
     world code      w = [mean, log std] of each latent channel: 2C numbers, orderless, no layout
-    shift           z~ = std_w (z - mean_z) / std_z + mean_w   (AdaIN, the diagonal case of v0.1's map)
+    shift           z~ = std_w (z - mean_z) / std_z + mean_w   (AdaIN, the diagonal case of Gaussian OT)
     low-pass        L z = sum_k m_k (g_k * (m_k z)) / (g_k * m_k)  (normalised convolution in each entity)
     projection      z' = s + g - L g  on fixed cells; z' = s + g in the slack band around outlines, where G may
                     change every scale, the outline included

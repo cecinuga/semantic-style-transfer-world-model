@@ -62,8 +62,8 @@ def fingerprint(encoder_spec: dict, stats: LatentStats) -> str:
 
 
 def art_files(art_dirs: list[str], painting_dirs: list[str]) -> list[tuple[Path, str]]:
-    """(image, category) pairs. In an art dir the category is the first subfolder (datasets/art/<category>/...);
-    a flat folder (datasets/davis/train/paintings) is one category named after the folder."""
+    """(image, category) pairs. In an art dir the category is the first subfolder
+    (datasets/train/styles/<category>/...); a flat folder is one category named after the folder."""
     out: dict[Path, str] = {}
     for d in [*art_dirs, *painting_dirs]:
         d = Path(d)
@@ -144,7 +144,7 @@ def build_bank(E: Encoder, stats: LatentStats, encoder_spec: dict, cfg, device, 
         videos = list_files(cfg.data.video_dirs, VIDEO_EXTS)
     if not arts and not videos:
         raise SystemExit(f"No images in {lc.art_dirs + cfg.data.painting_dirs} and no videos in {cfg.data.video_dirs}. "
-                         f"Run ../utils/scripts/get_paintings.py --categories all and get_davis.py first.")
+                         f"Run scripts/get_paintings.py --categories all and scripts/get_davis.py first.")
     E = E.to(device).eval()
     stats = stats.to(device)
 

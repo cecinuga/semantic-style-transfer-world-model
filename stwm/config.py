@@ -1,4 +1,4 @@
-"""Semantic STWM v1.0's configuration: the sections every version shares (stwm_utils.config), plus its own.
+"""Semantic STWM v1.0's configuration: the general sections (stwm_utils.config), plus the semantic ones.
 
     [latents]    the latent cache the semantic stage trains from (scales, video frames, flows, art folders)
     [entities]   the random entities training draws (how many, how smooth, cutoffs, shape slack)
@@ -26,8 +26,8 @@ from stwm_utils.config import load_config as _load
 class LatentCfg:
     scales: list[int] = field(default_factory=lambda: [128, 176])   # short sides (px) every image is encoded at;
                                                                       # each must be >= data.crop
-    art_dirs: list[str] = field(default_factory=lambda: ["../datasets/art"])  # one subfolder per category
-                                                                              # (get_paintings.py --categories)
+    art_dirs: list[str] = field(default_factory=lambda: ["datasets/train/styles"])  # one subfolder per category
+                                                                                   # (get_paintings.py --categories)
     frame_step: int = 2           # keep every n-th video frame
     max_frames: int = 300         # per video and scale
     flows: bool = True            # flow between kept frames (for the temporal loss), measured at each scale
@@ -123,8 +123,8 @@ class StylizeCfg:
     entities: int = 0                # entities per window; 0 = automatic (the most persistent cut of the tree)
     max_entities: int = 12           # upper bound of the automatic cut
     min_cells: int = 12              # smaller entities are lifted into their parent in the tree
-    border: int = 1                  # leave the encoder's padding ring out of the trees (v0.2's finding)
-    window: int = 16                 # frames per space-time entity tree (v0.2's measured default)
+    border: int = 1                  # leave the encoder's padding ring out of the trees (measured)
+    window: int = 16                 # frames per space-time entity tree (measured default)
     overlap: int = 4                 # frames neighbouring windows share; their entities are linked through them
     walk_steps: int = 24             # soft entity edges (random walk); 0 = hard
     temporal: float = 0.8            # entity memberships averaged along the optical flow

@@ -1,0 +1,32 @@
+[project]
+name = "trainboard"
+version = "0.1.0"
+description = "A tiny training logger (files on disk) plus a localhost dashboard to watch runs live"
+# setuptools only reads files inside this directory, so the package has its own short
+# README; the full one is ../README.md.
+readme = "README.md"
+requires-python = ">=3.10"
+# The logger and the server use only the standard library, so any experiment can
+# depend on this package without pulling anything else in. psutil is optional:
+# with it, CPU and memory are sampled on every platform; without it, from /proc on Linux.
+dependencies = []
+
+[project.optional-dependencies]
+system = ["psutil>=5.9"]
+dev = ["pytest>=8", "numpy"]
+
+[project.scripts]
+trainboard = "trainboard.cli:main"
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["trainboard"]
+
+[tool.setuptools.package-data]
+trainboard = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

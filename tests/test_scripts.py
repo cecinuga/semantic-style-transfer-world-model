@@ -17,7 +17,7 @@ from stwm_utils.testing import texture
 
 def script(*args: str, ok: bool = True) -> subprocess.CompletedProcess:
     # the dashboard package as uv installs it; conftest.py only puts it on this process's path
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT.parent / "training-dashboard" / "python"),
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT / "training-dashboard" / "python"),
                                                          os.environ.get("PYTHONPATH", "")])}
     r = subprocess.run([sys.executable, *args], cwd=ROOT, capture_output=True, text=True, env=env)
     assert (r.returncode == 0) == ok, r.stdout[-3000:] + r.stderr[-3000:]
