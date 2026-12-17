@@ -3,7 +3,6 @@ end to end with a resume."""
 
 from __future__ import annotations
 
-import json
 import os
 
 import pytest
@@ -70,7 +69,7 @@ def test_overfits_one_batch():
     assert loss.item() < 0.15 * start
 
 
-def test_smoke_run_and_resume(smoke_ckpts):
+def test_smoke_run_and_resume(smoke_ckpts, capsys):
     from stwm.semantic import train_semantic
 
     tmp, dec, sem = smoke_ckpts
@@ -88,8 +87,7 @@ def test_smoke_run_and_resume(smoke_ckpts):
     finally:
         os.chdir(cwd)
     assert torch.load(out, weights_only=False)["step"] == 14
-    run_json = next((tmp / "runs").glob(f"{full['run_id']}*/run.json"))
-    assert "Resumed" in (run_json.parent / "events.jsonl").read_text()
+    assert f"Resumed from {last} at step 12." in capsys.readouterr().out
 
 
 def test_validation_numbers_at_init():
@@ -127,15 +125,22 @@ def test_critic_view_detail_hides_the_coarse_layout():
     torch.testing.assert_close(seen, noise - lowpass(noise, hard, sig), rtol=1e-4, atol=1e-5)
 
 
-def test_aug_r_is_logged(smoke_ckpts):
+def test_aug_r_is_logged(smoke_ckpts, tmp_path, monkeypatch):
     """ADA's r used to be logged only when (step + 1) % aug_every == 0 and step % log_every == 0, which never
-    happens when both are even (only the last step slipped through): it must reach the dashboard at the first log
-    step after each update. The smoke run updates p every 2 steps and logs every 2 over 12 steps."""
-    tmp = smoke_ckpts[0]
-    counts = []
-    for f in (tmp / "runs").glob("*/scalars.jsonl"):
-        counts.append(sum("aug/r" in json.loads(line)["values"] for line in f.read_text().splitlines()))
-    assert max(counts) >= 5
+    happens when both are even (only the last step slipped through): it must be logged at the first log step after
+    each update. The smoke run updates p every 2 steps and logs every 2 over 12 steps."""
+    from stwm.semantic import train_semantic
+    from stwm_utils.tracking import TrainingRun
+
+    logged = []
+    monkeypatch.setattr(TrainingRun, "log", lambda self, values, step=None: logged.append(dict(values)))
+    cwd = os.getcwd()
+    os.chdir(ROOT)
+    try:
+        train_semantic(load_config("configs/smoke.toml", smoke_overrides(tmp_path)), str(smoke_ckpts[1]))
+    finally:
+        os.chdir(cwd)
+    assert sum("aug/r" in v for v in logged) >= 5
 
 
 def test_critic_sees_detail_smoke(smoke_ckpts):

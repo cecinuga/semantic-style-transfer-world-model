@@ -6,25 +6,24 @@ generator redraws what is inside it as something that belongs to that world: a s
 forest becomes a tree, a car in a medieval world becomes a carriage. No labels, no pairs, no
 attention, no diffusion: one forward pass per frame on a CPU.**
 
-[STWM v0.1](../style-transfer-world-model.v0.1) and [v0.2](../style-transfer-world-model.v0.2) move a
-clip's latent features toward a painting's with closed-form affine maps, one for the whole clip or
-one per entity. An affine map can change colour, contrast and texture energy, but not what a thing
-*is*: the output's covariance at any offset is the input's, transformed the same way everywhere, so
-a lamp stays a lamp painted in the forest's colours. Semantic STWM keeps the frozen encoder and the
-trained decoder of v0.1 and puts a learned step between them, the first one in STWM that can invent
-content. This version is the training infrastructure and the inference pipeline for that step. **It
+The closed-form way to move a clip toward a painting is an affine map of its latent features
+(Gaussian optimal transport), one for the whole clip or one per entity. An affine map can change
+colour, contrast and texture energy, but not what a thing *is*: the output's covariance at any offset
+is the input's, transformed the same way everywhere, so a lamp stays a lamp painted in the forest's
+colours. Semantic STWM keeps a frozen encoder and a trained decoder and puts a learned step between
+them, one that can invent content. This version is the training infrastructure and the inference pipeline for that step. **It
 has not been trained on real data yet**: the numbers below are its size and its cost, not its
 quality.
 
 This page explains what the model does, why each part is built the way it is, what it costs, and what
-was tested. The commands live in the [usage guide](docs/usage.md); the design and the probes that
-shaped it are in the research notes that preceded this version.
+was tested. The commands live in the [usage guide](docs/usage.md); the problems still open, with their
+evidence, are in [docs/open-problems.md](docs/open-problems.md).
 
 **Contents:** [The problem](#the-problem) · [Original ideas](#original-ideas) ·
 [How it works](#how-it-works) · [How it learns](#how-it-learns) ·
 [The model in numbers](#the-model-in-numbers) · [Data](#data) · [Resolution](#resolution) ·
-[What is not done yet](#what-is-not-done-yet) · [References](#references) ·
-[How it was tested](#how-it-was-tested)
+[What is not done yet](#what-is-not-done-yet) · [What is in this repository](#what-is-in-this-repository) ·
+[References](#references) · [How it was tested](#how-it-was-tested)
 
 ## The problem
 
@@ -57,7 +56,7 @@ These are this project's own, and untested until the model is trained and measur
   (lamp → tree). The background is an entity of its own with its own fraction.
 * **Move the mean first.** The high-pass I − L has zero response at frequency 0, so the generator
   cannot change an entity's mean at all; a closed-form channel shift (AdaIN, the diagonal case of
-  v0.1's transport) moves the means to the world before the low-pass.
+  Gaussian optimal transport) moves the means to the world before the low-pass.
 * **Shape exactness as a projection.** The output is s + g − fixed · L g: on cells marked fixed
   the generator's coarse bands are projected away, in a slack band around outlines they are not, so
   the outline may move by a set number of cells. Both are inference settings.
@@ -74,8 +73,8 @@ At inference, for a clip and one or more reference images:
    references are encoded the same way and pooled into one world code w.
 2. **Entities.** A Ward merge tree over windows of 16 frames (cells joined to their neighbours and,
    along the optical flow, to the next frame), cut at its most persistent level, ids linked from
-   window to window, then softened by a random walk and averaged along the flow. This is v0.2's
-   entity machinery, now shared in `utils/`. The windows' trees do not depend on each other, so
+   window to window, then softened by a random walk and averaged along the flow (`stwm_utils.tree`
+   and `stwm_utils.memberships`). The windows' trees do not depend on each other, so
    `workers` processes can build them at once; the linking stays in order, so the labels are the
    same for any number of workers. The **background** is the entity that holds most of the frame's
    border over the clip.
@@ -95,7 +94,7 @@ At inference, for a clip and one or more reference images:
    world code, and writes g. The projection keeps G's coarse bands out of the fixed cells; `slack`
    frees a band of cells around each outline; `strength` blends from the shifted input (0) to the full
    result (1).
-7. **Decode.** v0.1's causal decoder, frame by frame; an optional Lab colour finish toward the first
+7. **Decode.** The causal decoder D, frame by frame; an optional Lab colour finish toward the first
    reference.
 
 Every hard decision (the tree cuts, the background, the cutoffs) is taken once per window or once
@@ -135,31 +134,28 @@ Because the encoder is frozen, every image and every kept video frame is encoded
 scales (128 and 176 pixels on the short side), and cached as float16 latents with their flows; the
 training loop never runs the encoder. Crops are taken straight from the cache.
 
-**On the dashboard** (trainboard) the stage logs every loss, both critics' logits on real, fake and
-mismatched latents, the augmentation probability, and four held-out gates, evaluated on the averaged
-G: rebuild ratio below 0.7 (G puts back real detail), world effect above 0.05 (G listens to the
-code; 0 at initialisation), the share of the distance to the target world closed (sliced Wasserstein
-on latent cells, beside the share the shift alone closes), and drift of the kept bands below 0.15,
-beside the drift that the content's own detail would bring (0.38 on the held-out set: L - L² is not
-0, so even a perfect rebuild moves the kept bands; a gate below that line asks G to write quieter
-detail than real images have).
-A picture every 1,000 steps shows held-out crops, their random entities, the rebuild, and the content
-moved into three held-out worlds.
-
-**In MLflow** every stage is also one run, a mirror of the dashboard's: the config as params, every
-metric at its training step, the gates as tags, the pictures, the git commit, and the final
-checkpoint as an artifact. The dashboard explains a run while it trains; MLflow keeps every run of
-every machine in one searchable store, so runs with different settings can be compared side by side
-and a checkpoint can be fetched by its numbers. The mirror leaves training bit-identical and costs
-about 0.1% of a step's time and 190 MB of RAM; the [MLflow guide](docs/mlflow-usage.md) has the
-details.
+**In MLflow**, whose web UI is the training dashboard, the stage is one run. It logs every loss,
+both critics' logits on real, fake and mismatched latents, the augmentation probability, and four
+held-out gates, evaluated on the averaged G: rebuild ratio below 0.7 (G puts back real detail),
+world effect above 0.05 (G listens to the code; 0 at initialisation), the share of the distance to
+the target world closed (sliced Wasserstein on latent cells, beside the share the shift alone
+closes), and drift of the kept bands below 0.15, beside the drift that the content's own detail
+would bring (0.38 on the held-out set: L - L² is not 0, so even a perfect rebuild moves the kept
+bands; a gate below that line asks G to write quieter detail than real images have). A picture every
+1,000 steps shows held-out crops, their random entities, the rebuild, and the content moved into
+three held-out worlds. The run also holds the config as params, the gates as tags, the git commit,
+the machine's CPU and memory, the final checkpoint, and a description that explains the stage, its
+gates and what each metric means. MLflow keeps every run of every machine in one searchable store,
+so runs with different settings can be compared side by side and a checkpoint can be fetched by its
+numbers. Tracking leaves training bit-identical and costs about 0.1% of a step's time and 190 MB of
+RAM; the [MLflow guide](docs/mlflow-usage.md) has the details.
 
 ## The model in numbers
 
 | Component | Role | Parameters | Weights | Learns from data? |
 |---|---|---:|---:|---|
-| **E**, encoder | frames and references → 192 channels at 1/8 | 1,241,088 | 4.7 MB | no: frozen open weights, as v0.1 |
-| **D**, decoder | latents → frames, causal | 1,267,459 | 4.8 MB | yes, v0.1's decoder stage and checkpoint |
+| **E**, encoder | frames and references → 192 channels at 1/8 | 1,241,088 | 4.7 MB | no: frozen open weights |
+| **D**, decoder | latents → frames, causal | 1,267,459 | 4.8 MB | yes, its own stage, trained once before G |
 | World code, shift, low-pass, projection | the closed-form steps | 0 | | no |
 | Entities, cutoffs, memberships | Ward trees, optical flow, random walk | 0 | | no |
 | **G**, generator | writes the bands above each cutoff | 1,128,512 | 4.5 MB | **yes**, this stage |
@@ -171,7 +167,7 @@ A deeper G for larger crops (levels of widths 128 and 192 with 2 and 4 blocks) h
 parameters and a receptive field of 65 cells.
 
 **Cost, measured** on a 4-core cloud CPU (Intel Xeon at 2.3 GHz, PyTorch 2.15), with the real
-encoder and v0.1's decoder:
+encoder and a decoder trained on real data:
 
 * Training: 0.57 s per step of 16 crops at 128 pixels (28 crops per second), 2.0 GB peak RAM. The
   default 50,000 steps would take about 8 hours. Building the latent cache for 10 videos (60 kept
@@ -185,18 +181,18 @@ encoder and v0.1's decoder:
 
 ## Data
 
-Content comes from video (DAVIS 2017 clips, as v0.1) and from art; worlds come mostly from art
-(80% of target worlds by default). The art is a new, larger set: `get_paintings.py --categories`
-fills `datasets/art/<category>/` with open-access images in 15 categories (medieval, renaissance,
+Content comes from video (DAVIS 2017 clips) and from art; worlds come mostly from art
+(80% of target worlds by default). The art: `scripts/get_paintings.py --categories`
+fills `datasets/train/styles/<category>/` with open-access images in 15 categories (medieval, renaissance,
 baroque, romanticism, ukiyo-e, impressionism, post-impressionism, art nouveau, modernism,
 surrealism, retro, sixties, eighties, retro-futurism, cyberpunk), 300 each by default. Older art
 comes from the Art Institute of Chicago and the Cleveland Museum of Art (CC0); museums hold almost
 nothing public domain made after about 1930, so the modern categories come from Openverse,
 restricted by default to CC0 and the public domain mark. Every image is kept once across all
-categories, the DAVIS test paintings are excluded, and each folder's SOURCES.csv records source,
+categories, the test styles (`datasets/test/styles`) are excluded, and each folder's SOURCES.csv records source,
 licence, landing page and attribution. Categories are sampled equally often in training, so a small
-one is not drowned by a large one. The existing 600 Art Institute paintings are read as one more
-category.
+one is not drowned by a large one. The 600 Art Institute paintings the downloader fetches without
+categories (`datasets/train/styles/aic`) are one more category.
 
 ## Resolution
 
@@ -251,20 +247,24 @@ and striped as the baseline's. It is one seed over 1,500 steps; it stays off by 
 * **The art set.** The downloader is tested against a fake server only: the museum and Openverse
   APIs were not reachable from the test environment. Openverse allows anonymous clients about 200
   searches a day, so filling the modern categories may take more than one run.
-* **Baselines.** v0.1 and v0.2 on the same clips and worlds, and the shift alone (`strength 0`),
-  are the baselines the trained G has to beat, with two seeds or more.
+* **Baselines.** Closed-form Gaussian transport in latent space (one affine map per clip, and one
+  per entity) on the same clips and worlds, and the shift alone (`strength 0`), are the baselines the trained G has to beat, with two seeds or more.
 * **Speed.** The entity tree is still the slowest step at 480p, about half the time with one
   worker: scikit-learn's Ward runs a Python loop over every merge (about 97,000 for a 16-frame
   window at 480p), and over 40% of that time goes into comparing NumPy numbers in its heap. A rewrite in plain
   Python with Python numbers in the heap was measured no faster (8.2 s against 9.2 s for one window),
   so only compiled code would remove it.
 
-## The shared code
+## What is in this repository
 
-What v1.0 shares with the other versions lives in [`utils/`](../utils): the encoder, the decoder and
-its training stage, data reading, optical flow, metrics, and, since this version, v0.2's entity tree
-and soft memberships (`stwm_utils.tree`, `stwm_utils.memberships`), moved there unchanged (v0.2's
-output is byte-identical).
+Everything the model needs to train and run is here; nothing is read from outside the folder.
+[`stwm/`](stwm) is the semantic part: the world code, the low-pass and the projection, the
+generator, the critics, the latent cache, the semantic stage and the inference pipeline.
+[`stwm_utils/`](stwm_utils) holds the parts the semantic step builds on: the encoder, the decoder
+and its training stage, data reading, optical flow, metrics, the entity tree and the soft
+memberships, and the MLflow tracking every stage writes to. [`scripts/`](scripts) trains, stylises
+and downloads the two datasets (DAVIS clips and the art). Data, checkpoints, caches and the MLflow
+store stay in `datasets/`, `checkpoints/`, `cache/`, `mlflow.db` and `mlruns/`, none of them in git.
 
 ## References
 
@@ -293,7 +293,7 @@ default; any wider licence chosen with `--licenses` needs the attribution record
 
 ## How it was tested
 
-* **Unit tests with known answers** (71 tests, synthetic data, random weights, about a minute): the world
+* **Unit tests with known answers** (74 tests, synthetic data, random weights, about a minute): the world
   code is each channel's mean and log spread; the shift lands exactly on the target code; the
   low-pass keeps constants, does not leak across entities and removes detail finer than the cutoff;
   the projection returns the kept bands when G writes nothing, cannot change an entity's mean, and
@@ -306,16 +306,18 @@ default; any wider licence chosen with `--licenses` needs the attribution record
   an entity's thickness and the background are found on known label maps; strength 0 without the
   shift decodes the input exactly; results are deterministic; worker processes give the same entity
   labels as one process, in order and with no more jobs handed out than workers.
-* **MLflow tracking** (15 of those tests, on a throw-away SQLite store): MLflow holds every metric the
-  dashboard holds, at the same steps and with the same values; the gates, the config, the pictures
-  and the checkpoint arrive; both stages trained with MLflow on give weights bit-identical to the same
+* **MLflow tracking** (18 of those tests, on a throw-away SQLite store): MLflow holds every value the
+  stages log, at the same steps; the gates, the config, the model sizes, the description, the
+  pictures and the checkpoint arrive; on known inputs, a layer of 16 weights is logged as 16, a NaN
+  is reported and not logged, and two logs 20 steps and 10 s apart give "2.00 steps/s, about 40 s
+  left"; the system metrics arrive; both stages trained with MLflow on give weights bit-identical to the same
   run without it; a resumed stage continues the same MLflow run; a stage that fails or is stopped
   closes its run as FAILED or KILLED; a store that stops answering mid-run does not stop training; a
   store that cannot be reached stops the stage before it trains. Also checked by hand against a real
   `mlflow server` (pictures and checkpoints uploaded through it).
 * **The smoke run** (procedural data, random encoder, both stages and a resume, about 10 s) and the
   scripts end to end on a synthetic clip.
-* **Real weights, plumbing only**: the semantic stage for 40 steps with the real encoder and v0.1's
+* **Real weights, plumbing only**: the semantic stage for 40 steps with the real encoder and a trained
   decoder on 10 DAVIS training clips and 37 paintings, then stylisation of a held-out DAVIS clip at
   176 and 480 pixels. These gave the costs above; they say nothing about quality.
 * **The speed-ups** (training 0.87 to 0.57 s per step; inference at 480p 1.49 to 1.36 s per frame,
@@ -324,13 +326,16 @@ default; any wider licence chosen with `--licenses` needs the attribution record
   fixed-seed training step within float32 rounding (2.4e-6 absolute), the same entity labels and memberships,
   and output frames equal except 0.002% of values that differ by one level (float32 rounding in the
   low-pass and in G's channels-last layout).
-* **The first run's fixes** (critics' view, ADA's r on the dashboard, flushing subnormals) were
+* **The first run's fixes** (critics' view, logging ADA's r, flushing subnormals) were
   checked against the code before them: with the defaults, all 98 logged values of the first 61
   steps of the real configuration are bit-identical to the original run's.
-* **The shared code**: the tests of `utils/` (including the downloader against a fake server), v0.1
-  and v0.2 pass; v0.2's output on a synthetic clip is byte-identical before and after its entity
-  code moved to `utils/`.
+* **The general code** (`stwm_utils` and the downloaders) has 47 tests of its own, the downloaders
+  against a fake server among them. When it moved into this repository, a golden master of both
+  smoke stages and a stylisation (every logged value, the weights of D and G, the stylised frames
+  and their scores) was byte-identical before and after. When MLflow replaced the project's own
+  dashboard, the same golden master, with MLflow on, gave the same metrics, gates, pictures and
+  checkpoint files in MLflow, and the same weights, frames and scores.
 
-**To reproduce:** set up the folder, fill `datasets/art` and `datasets/davis`, copy v0.1's decoder
-checkpoint (or train one), run the smoke config, then the semantic stage and stylisation, all as in
+**To reproduce:** set up the repository, fill `datasets/train/styles` and `datasets/train/video`,
+train the decoder (or reuse a decoder checkpoint), run the smoke config, then the semantic stage and stylisation, all as in
 the [usage guide](docs/usage.md).

@@ -1,8 +1,7 @@
-# Data, caches, checkpoints, dashboard runs and outputs: large and regenerable.
+# Data, caches, checkpoints and outputs: large and regenerable.
 data/
 cache/
 checkpoints/
-runs/
 outputs/
 datasets/
 
@@ -13,3 +12,9 @@ datasets/
 mlflow.db
 mlruns/
 mlartifacts/
+
+# Python build and cache files
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/

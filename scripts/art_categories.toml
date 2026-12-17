@@ -1,0 +1,97 @@
+# Art categories for get_paintings.py --categories. Each table is one category: one folder under
+# datasets/train/styles/, one "world" semantic STWM learns from. Add or edit freely.
+#
+#   description  what the category looks like (shown by --list-categories)
+#   museum       search words sent to the museums' open-access APIs (Art Institute of Chicago,
+#                Cleveland Museum of Art); only works they mark public domain / CC0 come back
+#   years        [first, last] creation years a museum work must fall in (optional)
+#   types        object types to keep: painting, print, drawing (default: painting)
+#   openverse    search words for Openverse, the index of openly licensed images (photos, illustrations,
+#                digitised art); only the licences given by --licenses come back (default: CC0 and the
+#                public domain mark). Use it where museums hold nothing public domain: art after about
+#                1930 is still under copyright almost everywhere.
+
+[medieval]
+description = "Europe before 1500: gold grounds, saints, flat space, manuscript colour"
+museum = ["medieval", "gothic", "byzantine", "altarpiece", "madonna", "saint"]
+years = [500, 1500]
+types = ["painting"]
+
+[renaissance]
+description = "1400 to 1600: perspective, portraits, mythology, oil glazes"
+museum = ["renaissance", "portrait", "madonna", "allegory", "landscape"]
+years = [1400, 1600]
+types = ["painting"]
+
+[baroque]
+description = "1600 to 1750: strong light and dark, still lifes, Dutch interiors and seascapes"
+museum = ["baroque", "still life", "dutch", "chiaroscuro", "interior", "seascape"]
+years = [1600, 1750]
+types = ["painting"]
+
+[romanticism]
+description = "1780 to 1860: storms, ruins, mountains, moonlight"
+museum = ["romantic", "landscape", "storm", "ruins", "mountain", "moonlight"]
+years = [1780, 1860]
+types = ["painting"]
+
+[ukiyo-e]
+description = "Japanese woodblock prints, 1680 to 1900: flat colour, outlines, waves, actors"
+museum = ["ukiyo-e", "hokusai", "hiroshige", "woodblock", "kabuki"]
+years = [1680, 1920]
+types = ["print", "painting"]
+
+[impressionism]
+description = "1860 to 1910: broken brushwork, outdoor light, cafés, gardens"
+museum = ["impressionism", "impressionist", "monet", "garden", "boulevard", "river"]
+years = [1860, 1915]
+types = ["painting"]
+
+[post-impressionism]
+description = "1885 to 1915: pointillism, heavy outlines, expressive colour"
+museum = ["post-impressionism", "pointillism", "van gogh", "cezanne", "gauguin", "fauvism"]
+years = [1880, 1920]
+types = ["painting"]
+
+[art-nouveau]
+description = "1890 to 1910: posters, flowing lines, ornament"
+museum = ["art nouveau", "poster", "mucha", "ornament", "jugendstil"]
+years = [1885, 1915]
+types = ["print", "painting", "drawing"]
+
+[modernism]
+description = "1905 to 1930: cubism, futurism, early abstraction, expressionism"
+museum = ["cubism", "futurism", "abstraction", "expressionism", "modernism", "der blaue reiter"]
+years = [1900, 1930]
+types = ["painting", "print"]
+openverse = ["cubism painting", "abstract painting", "modernist painting"]
+
+[surrealism]
+description = "dreams, melting forms, impossible spaces"
+museum = ["surrealism", "surrealist", "dada", "metaphysical", "dream"]
+years = [1910, 1930]
+types = ["painting", "print"]
+openverse = ["surrealism", "surreal painting", "surreal art", "dreamlike painting"]
+
+[retro]
+description = "vintage advertising and travel posters"
+museum = ["poster", "advertisement", "travel poster"]
+years = [1880, 1930]
+types = ["print"]
+openverse = ["vintage poster", "retro poster", "vintage travel poster", "retro illustration"]
+
+[sixties]
+description = "1960s: psychedelic posters, pop art, op art"
+openverse = ["psychedelic art", "psychedelic poster", "pop art", "op art", "1960s illustration"]
+
+[eighties]
+description = "1980s: synthwave, neon grids, airbrush, VHS colours"
+openverse = ["synthwave", "outrun", "vaporwave", "1980s neon", "retrowave", "airbrush art"]
+
+[retro-futurism]
+description = "space-age futures: space colonies, rockets, chrome cities"
+openverse = ["retrofuturism", "space colony painting", "space art", "futuristic city illustration"]
+
+[cyberpunk]
+description = "neon cities at night, rain, holograms, high tech and low life"
+openverse = ["cyberpunk", "cyberpunk city", "neon city night", "dystopian city", "sci-fi city"]

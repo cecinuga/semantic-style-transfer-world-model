@@ -4,8 +4,8 @@ reference's world out, object by object.
     1  encode every frame with the frozen encoder; the clip's channel statistics (one set per clip, so the
        shift cannot flicker)
     2  entities: Ward trees over windows of frames joined along the optical flow, cut, linked across windows,
-       softened by a random walk and averaged along the flow (v0.2's entity machinery, stwm_utils.tree and
-       stwm_utils.memberships). The background is one of them: the entity that holds most of the frame border
+       softened by a random walk and averaged along the flow (stwm_utils.tree and stwm_utils.memberships). The
+       background is one of them: the entity that holds most of the frame border
     3  one cutoff per entity: cutoff_fraction x its thickness (twice its largest inner distance, median over the
        clip), clamped to [cutoff_min, cutoff_max] cells; the background has background_fraction
     4  per frame: AdaIN shift to the world code, per-entity low-pass, G, projection, blend by strength

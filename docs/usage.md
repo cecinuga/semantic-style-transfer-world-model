@@ -1,9 +1,9 @@
 # Semantic STWM v1.0: usage guide
 
 How to install, get the data, train and stylise. For what the model is, how it works and why, read
-the [README](../README.md) first. Training runs are also tracked in MLflow: its own guide is
-[mlflow-usage.md](mlflow-usage.md). Run every command from this folder
-(`semantic-style-transfer-world-model.v1.0/`).
+the [README](../README.md) first. Training runs are tracked in MLflow, whose UI is the training
+dashboard: its own guide is [mlflow-usage.md](mlflow-usage.md). Run every command from the
+repository root: everything the model needs (code, dataset downloaders) is in this repository.
 
 **Contents:** [Quick start](#quick-start) · [Setup](#setup) · [Data](#data) ·
 [Training](#training-trainpy) · [Stylising](#stylising-stylizepy) · [Tests](#tests) ·
@@ -12,35 +12,35 @@ the [README](../README.md) first. Training runs are also tracked in MLflow: its 
 ## Quick start
 
 ```bash
-cd semantic-style-transfer-world-model.v1.0
-uv sync --extra dev                          # PyTorch (CPU wheels), timm, OpenCV, scikit-learn, SciPy, the dashboard
+cd semantic-style-transfer-world-model
+uv sync --extra dev                          # PyTorch (CPU wheels), timm, OpenCV, scikit-learn, SciPy, MLflow
 cp .env.example .env                         # optional: a Hugging Face token (Setup, below)
+uv run mlflow ui --backend-store-uri sqlite:///mlflow.db         # the dashboard, http://127.0.0.1:5000 (own terminal)
 
 uv run scripts/train.py decoder --config configs/smoke.toml      # 10 s on procedural data: the plumbing works
 uv run scripts/train.py semantic --config configs/smoke.toml --decoder checkpoints/smoke/decoder.pt
 
-uv run ../utils/scripts/get_paintings.py --categories all        # art in 15 categories -> ../datasets/art
-uv run ../utils/scripts/get_davis.py                             # DAVIS clips, if v0.1 did not fetch them already
-mkdir -p checkpoints && cp ../style-transfer-world-model.v0.1/checkpoints/decoder.pt checkpoints/   # or train one
+uv run scripts/get_davis.py --count 80                           # DAVIS clips -> datasets/train/video
+uv run scripts/get_paintings.py                                  # 600 Art Institute paintings -> datasets/train/styles/aic
+uv run scripts/get_paintings.py --categories all                 # art in 15 categories -> datasets/train/styles/<category>
 
+uv run scripts/train.py decoder                                  # D, once (skip it if you have a decoder.pt)
 uv run scripts/train.py semantic                                 # G, about 12 hours on a 4-core CPU
-uv run mlflow ui --backend-store-uri sqlite:///mlflow.db         # every run in MLflow: http://127.0.0.1:5000
-uv run scripts/stylize.py --video ../datasets/davis/test/videos/davis-paragliding.avi --style forest.jpg
+uv run scripts/stylize.py --video datasets/train/video/davis-bear.avi --style forest.jpg
 ```
 
-The smoke config uses random encoder weights: it proves that both stages, the dashboard and the
+The smoke config uses random encoder weights: it proves that both stages, MLflow tracking and the
 checkpoints work, and learns nothing. Every script prints its options with `--help`; the sections
 below are the same options, with notes.
 
 ## Setup
 
 ```bash
-uv sync --extra dev        # PyTorch (CPU wheels), timm, OpenCV, scikit-learn, SciPy, the dashboard, MLflow, pytest
+uv sync --extra dev        # PyTorch (CPU wheels), timm, OpenCV, scikit-learn, SciPy, MLflow, psutil, pytest
 cp .env.example .env       # optional, see below
 ```
 
-The shared code in [`../utils`](../../utils) (`stwm_utils`) and the dashboard in
-[`../training-dashboard`](../../training-dashboard) are installed as editable packages. With an
+`stwm` and `stwm_utils` are imported straight from the repository; nothing is installed from it. With an
 NVIDIA GPU, delete the two `pytorch-cpu` lines under `[tool.uv.sources]` in `pyproject.toml` first,
 then pass `--device cuda` to `stylize.py` and `--set run.device=cuda` to `train.py`.
 
@@ -52,26 +52,50 @@ they are needed. Two optional settings, read from `.env`:
 | `HF_TOKEN` | Hugging Face access token, used only when the weights are not cached yet |
 | `HF_HUB_CACHE` | where downloaded weights are kept (default `~/.cache/huggingface/hub`) |
 
-**Dashboard.** Build the UI once (see the dashboard's README), then run
-`uv run trainboard serve --logdir runs` from this folder and open http://localhost:6006. To watch every version at once, use `uv run trainboard serve --root ..` instead: it shows the runs of
-the whole repository, grouped by version, and picks up a new version's `runs/` without a restart.
+**Dashboard.** The MLflow UI shows every training run, also while it trains:
+
+```bash
+uv run mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5000    # then open http://127.0.0.1:5000
+```
+
+The UI opens in its *GenAI* view: click **Model training** at the top left once (it is remembered).
+[mlflow-usage.md](mlflow-usage.md) explains where each thing is (the description that explains a
+stage, the charts with auto-refresh, the gates, the pictures, CPU and memory), and how to send runs
+from several machines to one MLflow server.
 
 ## Data
 
-Content comes from `../datasets/davis/train/videos`; worlds come from `../datasets/art` and from the
-600 Art Institute paintings in `../datasets/davis/train/paintings` (one more category). Fill the art
-folders with the shared downloader:
+All data lives in `datasets/` at the repository root, which git ignores. The two downloaders in
+`scripts/` write there by default, from whatever folder they run in:
+
+| Folder | What it holds | Filled by |
+|---|---|---|
+| `datasets/train/video` | DAVIS 2017 clips (`davis-NAME.avi`): the content | `scripts/get_davis.py` |
+| `datasets/train/styles/CATEGORY` | open-access art, one folder per category: the worlds | `scripts/get_paintings.py --categories` |
+| `datasets/train/styles/aic` | 600 Art Institute of Chicago paintings, one more category | `scripts/get_paintings.py` |
+| `datasets/test/video`, `datasets/test/styles` | held-out clips and styles that training never reads | the same scripts, with `--out` and `--exclude` |
+| `datasets/zip/davis` | the whole DAVIS zip, only if the server refuses range requests | `scripts/get_davis.py` |
 
 ```bash
-uv run ../utils/scripts/get_paintings.py --list-categories                          # what each category searches
-uv run ../utils/scripts/get_paintings.py --categories all                           # 300 per category
-uv run ../utils/scripts/get_paintings.py --categories medieval cyberpunk --per-category 500
-uv run ../utils/scripts/get_paintings.py --categories all --sources aic cma         # museums only, no Openverse
+uv run scripts/get_davis.py --count 80                                     # the 12 calm clips first, then A to Z
+uv run scripts/get_davis.py --count 6 --out datasets/test/video --exclude datasets/train/video
+uv run scripts/get_davis.py --list                                         # the 90 trainval clip names
+uv run scripts/get_paintings.py                                            # 600 Art Institute paintings
+uv run scripts/get_paintings.py --count 12 --out datasets/test/styles --exclude datasets/train/styles
+uv run scripts/get_paintings.py --list-categories                          # what each category searches
+uv run scripts/get_paintings.py --categories all                           # 300 per category
+uv run scripts/get_paintings.py --categories medieval cyberpunk --per-category 500
+uv run scripts/get_paintings.py --categories all --sources aic cma         # museums only, no Openverse
 ```
+
+`get_davis.py` reads only the frames it needs from the official zips (HTTP range requests) and
+writes each clip as an MJPG `.avi` at 24 fps; clips already in `--out` count toward `--count`, so a
+larger number only adds the difference. DAVIS is for research use. The options of
+`get_paintings.py --categories`:
 
 | Option | Default | What it does |
 |---|---|---|
-| `--categories NAME ...` | none (the original Art Institute mode) | categories to fill, or `all`; one folder each under `../datasets/art/` |
+| `--categories NAME ...` | none (the Art Institute set) | categories to fill, or `all`; one folder each under `datasets/train/styles/` |
 | `--per-category N` | 300 | images each category folder should hold; already downloaded images count |
 | `--list-categories` | off | print every category, its sources and its years, then exit |
 | `--categories-file TOML` | `art_categories.toml` next to the script | the category definitions; edit it to add your own |
@@ -82,12 +106,13 @@ uv run ../utils/scripts/get_paintings.py --categories all --sources aic cma     
 | `--min-side PX` | 256 | refuse smaller images (icons, thumbnails) |
 | `--openverse-delay S` | 3.2 | seconds between Openverse searches (anonymous clients get 20 a minute) |
 | `--image-delay S` | 0.3 | seconds between image downloads |
-| `--out DIR` | `../datasets/art` | where the category folders go |
-| `--exclude DIR ...` | the DAVIS training and test paintings and the benchmark styles | never download an image already there; `--exclude` alone = none |
+| `--out DIR` | `datasets/train/styles` | where the category folders go |
+| `--exclude DIR ...` | `datasets/test/styles` | never download an image already there; `--exclude` alone = none |
 | `--delay S` | 1.0 | seconds between museum searches |
 
-Without `--categories` the script behaves as before (`--count`, `--out`, `--exclude`, `--width`,
-`--delay`; see v0.1's usage guide). Each category folder holds `<source>-<id>.jpg` files and a
+Without `--categories` it fetches the Art Institute set: `--count` paintings (default 600) of type
+"Painting" with CC0 images, `--width` pixels wide (default 843, the size the museum caches), into
+`datasets/train/styles/aic`. Each category folder holds `<source>-<id>.jpg` files and a
 `SOURCES.csv` with source, id, title, artist, date, licence, file, image URL, landing page and
 attribution. Images are never repeated across categories. Openverse allows anonymous clients about
 200 searches a day: when it says "too many requests", that run goes on with the museums, and a later
@@ -99,24 +124,28 @@ to `data.painting_dirs` (one category per folder).
 ## Training: `train.py`
 
 ```bash
-uv run scripts/train.py decoder                                   # D, v0.1's stage (skip it with v0.1's checkpoint)
+uv run scripts/train.py decoder                                   # D, once; the semantic stage keeps it frozen
 uv run scripts/train.py semantic                                  # G and its critics
-uv run scripts/train.py semantic --decoder ../style-transfer-world-model.v0.1/checkpoints/decoder.pt
+uv run scripts/train.py semantic --decoder path/to/another/decoder.pt
 uv run scripts/train.py semantic --set semantic.steps=5000 --set semantic.batch=8
 uv run scripts/train.py semantic --resume checkpoints/semantic/RUN/last.pt
 uv run scripts/train.py semantic --mlflow configs/mlflow-desktop.yaml   # runs to another MLflow store or server
-uv run scripts/train.py semantic --no-mlflow                               # the dashboard alone
+uv run scripts/train.py semantic --no-mlflow                               # untracked: events on the console
 ```
 
 | Option | Default | What it does |
 |---|---|---|
 | `stage` | | `decoder` (D) or `semantic` (G, on top of a decoder checkpoint) |
-| `--config PATH` | `configs/semantic.toml` | the config; every key and its default is in `stwm/config.py` and `../utils/stwm_utils/config.py` |
+| `--config PATH` | `configs/semantic.toml` | the config; every key and its default is in `stwm/config.py` and `stwm_utils/config.py` |
 | `--set KEY=VALUE` | | override one config value (repeatable) |
 | `--decoder PATH` | `checkpoints/decoder.pt` | `semantic`: the decoder checkpoint that gives the encoder, the latent statistics and D |
-| `--resume PATH` | | continue a stage from its `last.pt`, in the same dashboard run and the same MLflow run |
+| `--resume PATH` | | continue a stage from its `last.pt`, in the same MLflow run |
 | `--mlflow PATH` | `configs/mlflow.yaml` | MLflow settings: where runs go, the experiment, what to log ([mlflow-usage.md](mlflow-usage.md) has every key) |
-| `--no-mlflow` | off | train without MLflow, with the trainboard dashboard alone |
+| `--no-mlflow` | off | train untracked: the stage prints its events on the console and records nothing |
+
+The decoder stage trains D to turn the frozen encoder's latents back into frames, and writes
+`checkpoints/decoder.pt` (encoder spec, latent statistics, D), the file the semantic stage starts
+from. It is trained once: the semantic stage never changes D.
 
 The semantic stage first encodes every image and kept video frame once (cached under
 `cache/latents/<fingerprint>/`, reused by later runs with the same encoder and statistics), then
@@ -124,9 +153,9 @@ trains. It writes `checkpoints/semantic/RUN/last.pt` (everything, to resume) eve
 `ckpt_every` steps and `checkpoints/semantic.pt` (what inference needs: encoder spec, statistics,
 D, the averaged G) at every evaluation.
 
-Each stage is also one MLflow run that receives everything the dashboard shows: the config as
-params, every metric at its step, the gates as tags, the pictures, and at the end the stage's
-checkpoint. By default runs go to `mlflow.db` and `mlruns/` in this folder; [mlflow-usage.md](mlflow-usage.md)
+Each stage is one MLflow run: the config as params, every metric at its step, the gates as tags,
+a description that explains the stage and its metrics, the pictures, the machine's CPU and memory,
+and at the end the stage's checkpoint. By default runs go to `mlflow.db` and `mlruns/` in the repository root; [mlflow-usage.md](mlflow-usage.md)
 explains the settings, a shared tracking server, and what it costs (about 0.1% of the training time
 and 190 MB of RAM).
 
@@ -136,9 +165,9 @@ The config sections and their keys:
 |---|---|---|
 | `run.flush_denormal` | false (`true` in `configs/semantic.toml`) | treat subnormal floats as 0 on the CPU: same losses, 2.5 times faster late in a semantic run |
 | `data.crop` | 128 | training crop in pixels (a multiple of 8) |
-| `data.val_videos` | 2 | whole videos held out for the dashboard's numbers |
+| `data.val_videos` | 2 | whole videos held out for the validation numbers |
 | `latents.scales` | `[128, 176]` | short sides every image and frame is encoded at; each at least `data.crop` |
-| `latents.art_dirs` | `["../datasets/art"]` | art folders, one subfolder per category |
+| `latents.art_dirs` | `["datasets/train/styles"]` | art folders, one subfolder per category |
 | `latents.frame_step` | 2 | keep every n-th video frame |
 | `latents.max_frames` | 300 | kept frames per video |
 | `latents.flows` | true | DIS flow between kept frames, for the temporal term |
@@ -166,7 +195,7 @@ The config sections and their keys:
 | `semantic.content_video_ratio`, `semantic.target_art_ratio` | 0.5, 0.8 | where content and worlds come from |
 | `semantic.log_every`, `eval_every`, `sample_every`, `ckpt_every` | 10, 500, 1000, 1000 | steps |
 | `semantic.val_items` | 8 | held-out crops for numbers and pictures (3 held-out worlds) |
-| `semantic.gate_rec`, `gate_world_effect`, `gate_moved`, `gate_drift` | 0.7, 0.05, 0.2, 0.15 | the dashboard's pass gates |
+| `semantic.gate_rec`, `gate_world_effect`, `gate_moved`, `gate_drift` | 0.7, 0.05, 0.2, 0.15 | the pass gates (MLflow tags `gate.*`) |
 
 ## Stylising: `stylize.py`
 
@@ -181,7 +210,8 @@ uv run scripts/stylize.py --video clip.avi --style forest.jpg --frame-size 480 -
 It writes, in `--out`, one result per cutoff fraction (`INPUT__STYLE__cF.avi`, or `.png` for an
 image), a contact sheet (`INPUT__STYLE__sheet.png`: the reference, then for four frames the input,
 its entities and each result) and `INPUT__STYLE__scores.json` (entities, background, cutoffs, timing,
-settings, and v0.1's flicker score for video). Every default comes from the `[stylize]` section of
+settings, and for video the flicker score: the output's contrast-normalised warp error between
+neighbouring frames over the input's, so 1.0 is as steady as the input). Every default comes from the `[stylize]` section of
 `--config`.
 
 | Option | Default | What it does |
@@ -222,7 +252,10 @@ The same as `[stylize]` keys in a config: `cutoff_fraction`, `background_fractio
 ```bash
 uv run pytest                                 # about a minute: synthetic data, random weights, no download
 uv run pytest tests/test_world.py -x          # one file while fixing
+uv run pytest tests/test_tracking.py          # MLflow tracking only, on a throw-away store
 ```
+
+Nothing outside the repository is needed; the downloaders are tested against a local fake server.
 
 ## Larger video
 
@@ -247,11 +280,12 @@ same cache.
 | `stwm/critics.py` | the world critic and the patch critic |
 | `stwm/augment.py` | adaptive augmentation for the critics |
 | `stwm/latents.py` | the latent cache and the crop sampler |
-| `stwm/semantic.py` | the training stage, its dashboard metrics and gates |
-| `stwm/tracking.py` | MLflow: the settings, and the mirror of each stage's dashboard run |
+| `stwm/semantic.py` | the training stage, its metrics and gates |
 | `stwm/pipeline.py` | inference |
-| `stwm/config.py` | the config sections |
+| `stwm/config.py` | the config sections of the semantic part |
+| `stwm_utils/` | the parts the semantic step builds on: `encoders.py` (the frozen encoder), `decoder.py` and `training.py` (D and its stage), `tree.py` and `memberships.py` (the entity tree and soft memberships), `flow.py`, `data.py`, `metrics.py`, `colour.py`, `transfer.py` (Gaussian transport, the decoder stage's preview), `config.py` (the general config sections), `tracking.py` (MLflow: the settings, and the run every stage writes to) |
 | `configs/` | `semantic.toml` (the defaults), `smoke.toml` (the plumbing check), `mlflow.yaml` (MLflow tracking) |
 | `docs/` | this guide, [mlflow-usage.md](mlflow-usage.md), [open-problems.md](open-problems.md) |
-| `scripts/` | `train.py`, `stylize.py` |
+| `scripts/` | `train.py`, `stylize.py`, and the downloaders `get_davis.py`, `get_paintings.py` (with `art_categories.toml`) |
 | `tests/` | the test suite |
+| `datasets/`, `checkpoints/`, `cache/`, `outputs/`, `mlflow.db`, `mlruns/` | data, weights, the latent cache, results and the MLflow store; none of them in git |

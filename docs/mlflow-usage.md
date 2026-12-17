@@ -1,12 +1,13 @@
 # Semantic STWM v1.0: tracking training with MLflow
 
 How to follow, compare and keep the training runs of `scripts/train.py` with
-[MLflow](https://mlflow.org/docs/latest/ml/tracking/): what MLflow is, what this repository logs to it,
-how to set it up on one machine or as a server, and what it costs. Run every command from this folder.
+[MLflow](https://mlflow.org/docs/latest/ml/tracking/), whose web UI is this repository's training
+dashboard: what MLflow is, what a training run logs, where to find it in the UI, how to set it up on
+one machine or as a server, and what it costs. Run every command from the repository root.
 The rest of the commands are in the [usage guide](usage.md).
 
 **Contents:** [Quick start](#quick-start) · [How MLflow thinks](#how-mlflow-thinks) ·
-[What a training run logs](#what-a-training-run-logs) · [Settings: `configs/mlflow.yaml`](#settings-configsmlflowyaml) ·
+[What a training run logs](#what-a-training-run-logs) · [Watching a run](#watching-a-run) · [Settings: `configs/mlflow.yaml`](#settings-configsmlflowyaml) ·
 [Three setups](#three-setups) · [Daily use](#daily-use) · [What it costs](#what-it-costs) ·
 [When something fails](#when-something-fails) · [Design notes](#design-notes)
 
@@ -14,16 +15,16 @@ The rest of the commands are in the [usage guide](usage.md).
 
 ```bash
 uv sync --extra dev                                              # MLflow comes with the other dependencies
-uv run scripts/train.py decoder --config configs/smoke.toml      # each stage is now also an MLflow run
-uv run scripts/train.py semantic --config configs/smoke.toml --decoder checkpoints/smoke/decoder.pt
+uv run mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5000     # the dashboard: http://127.0.0.1:5000
 
-uv run mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5000     # then open http://127.0.0.1:5000
+uv run scripts/train.py decoder --config configs/smoke.toml      # in another terminal: each stage is one run
+uv run scripts/train.py semantic --config configs/smoke.toml --decoder checkpoints/smoke/decoder.pt
 ```
 
-Nothing else changes: the trainboard dashboard (`trainboard serve --logdir runs`) keeps working as
-before, and MLflow receives a copy of everything it shows. With the default settings the runs go to
-`mlflow.db` (a SQLite file) and their files to `mlruns/`, both in this folder and both git-ignored.
-To train without MLflow, add `--no-mlflow`.
+With the default settings the runs go to `mlflow.db` (a SQLite file) and their files to `mlruns/`,
+both in the repository root and both git-ignored. The UI can stay open while a stage trains; it reads
+the same file. To train without tracking, add `--no-mlflow`: the stage then prints its events on the
+console and records nothing.
 
 ## How MLflow thinks
 
@@ -57,32 +58,54 @@ same server's web page; `mlflow ui` is a server started for your eyes only.
 
 ## What a training run logs
 
-`train.py` does not call MLflow in the training loop. Both stages already describe themselves to
-trainboard through one object (`run.log`, `run.set_gate`, `run.log_image`, ...). With MLflow on,
-that object is an `MlflowRun` ([`stwm/tracking.py`](../stwm/tracking.py)): it passes each call to
-trainboard unchanged and writes the MLflow counterpart.
+`train.py` does not call MLflow in the training loop. Both stages describe themselves through one
+object, a `TrainingRun` ([`stwm_utils/tracking.py`](../stwm_utils/tracking.py)), with calls such as
+`run.log`, `run.set_gate` and `run.log_image`; the run writes each one to MLflow.
 
-| The stage does | trainboard shows | MLflow gets |
-|---|---|---|
-| opens the run with its config | the Config tab | params `section.key` (about 180), plus `environment.torch`, `environment.threads`, `environment.device`, `environment.python` |
-| `log(values, step)` | the charts | metrics with the same names and steps: `semantic/loss_g`, `critic/real`, `val/rec_ratio`, `decoder/loss`, ... MLflow groups the charts by the part before `/` |
-| `set_gate(...)` | the gates at the top | tags `gate.<name>` = `pass`, `fail` or `pending`, with `gate.<name>.value` and `gate.<name>.threshold` |
-| `add_model(...)` | the Models table | params `model.<name>.params` and `model.<name>.trainable` |
-| `note(...)`, `define_metric(...)` | the overview and the metric help | the run's description (Overview page): the stage, its notes, a table of every metric with its goal and meaning |
-| `log_image(...)` | the pictures | an image under the same name, with a step slider (Artifacts, `images/`) |
-| `event(...)` | the event log | `events.log`, uploaded when the stage ends |
-| starts a stage | the stage list | tag `stage` |
-| ends (`with run:` exits) | status done, stopped or failed | status FINISHED, KILLED or FAILED; then the checkpoints (`checkpoints/`, see `checkpoints` below) |
+| The stage does | MLflow gets |
+|---|---|
+| opens the run with its config | params `section.key` (about 180), plus `environment.torch`, `environment.threads`, `environment.device`, `environment.python` |
+| `log(values, step)` | metrics with the same names and steps: `semantic/loss_g`, `critic/real`, `val/rec_ratio`, `decoder/loss`, ... The UI groups their charts by the part before `/` |
+| `set_gate(...)` | tags `gate.<name>` = `pass`, `fail` or `pending`, with `gate.<name>.value` and `gate.<name>.threshold` |
+| `add_model(...)` | params `model.<name>.params` and `model.<name>.trainable` |
+| `note`, `add_stage`, `add_model`, `set_gate`, `define_metric` | the run's description, on its Overview page: what the stage does, its parts with their status, the models, the gates, what each picture shows and a table of every metric with its goal and meaning |
+| `log_image(...)` | an image under the same name, with a step slider (Artifacts, `images/`) |
+| starts one of its parts (data, statistics, training) | tag `stage`; while it trains, tag `progress`: the step, the speed and the time left, updated every 30 s |
+| `event(...)` | a line on the console as it happens, and `events.log`, uploaded when the stage ends |
+| ends (`with run:` exits) | status FINISHED, KILLED (Ctrl+C) or FAILED; then the checkpoints (`checkpoints/`, see `checkpoints` below) |
 
-MLflow adds tags of its own: `mlflow.source.git.commit` and `mlflow.source.git.branch` (the commit
-the run was trained from), `mlflow.source.name` and `mlflow.user`. Each run is named after its
-trainboard run (`20261217-210512-semantic`), and the tag `trainboard.run_id` links the two, so a
-picture in one dashboard is easy to find in the other.
+MLflow adds what it records by itself: the machine's CPU, memory and disk every 10 seconds (the
+*System metrics* tab; `system_metrics` below), and the tags `mlflow.source.git.commit` and
+`mlflow.source.git.branch` (the commit the run was trained from), `mlflow.source.name` and
+`mlflow.user`.
 
-**Resuming.** `train.py ... --resume checkpoints/semantic/RUN/last.pt` continues the same trainboard
-run and the same MLflow run: the new metrics extend the same charts. A config key changed on resume
-(for example `--set semantic.steps=60000`) keeps its first value in MLflow, because params cannot
-change; the change is written to `events.log` and to trainboard's log.
+Each run has an id made of the time it started and its name, such as `20261217-210512-semantic`. It
+is the run's name in MLflow, the name of its checkpoint folder (`checkpoints/semantic/<id>/`), and the
+tag `stwm.run_id`.
+
+**Resuming.** `train.py ... --resume checkpoints/semantic/RUN/last.pt` continues the same MLflow run:
+the new metrics extend the same charts. A config key changed on resume (for example `--set
+semantic.steps=60000`) keeps its first value in MLflow, because params cannot change; the change is
+written to `events.log`.
+
+## Watching a run
+
+MLflow 3's UI opens in its *GenAI* view, made for language-model apps: click **Model training** at
+the top left once (the UI remembers it). Then open the experiment `semantic-style-transfer-world-model`.
+Each row of its table is a stage (a run):
+
+* **The runs table.** Add the columns that tell runs apart at a glance: the tag `progress` (where a
+  running stage is and how long it has left), the `gate.*` tags, and metrics such as `val/rec_ratio`
+  or `val/moved`. The table's *Auto-refresh* keeps them current.
+* **Overview** (click a run): the description explains the stage: its parts, its gates with their
+  current status and value, the models with their sizes, what each picture shows, and what every
+  metric means and which way is better. Read it once; the charts make sense after it.
+* **Model metrics**: one chart per metric, grouped by prefix (`semantic/`, `critic/`, `val/`, ...).
+  Turn on *Auto-refresh* to watch the curves grow while the stage trains.
+* **System metrics**: CPU, memory and disk of the machine over the run, to see whether the training
+  fits in RAM or waits on the disk.
+* **Artifacts**: `images/` holds the preview pictures (the image viewer has a step slider),
+  `events.log` the stage's log, `checkpoints/` the weights once the stage ends.
 
 ## Settings: `configs/mlflow.yaml`
 
@@ -91,16 +114,16 @@ Every key is optional. `--mlflow PATH` reads another file, so one file per desti
 
 | Key | Default | What it does |
 |---|---|---|
-| `enabled` | `true` | `false` = trainboard alone, as before (the same as `--no-mlflow`) |
+| `enabled` | `true` | `false` = no tracking: the stage prints its events and records nothing (the same as `--no-mlflow`) |
 | `tracking_uri` | `sqlite:///mlflow.db` | where runs go: `sqlite:///PATH` (a database file, no server; three slashes = relative path, four = absolute), `http://HOST:PORT` (a tracking server), `postgresql://...` |
 | `experiment` | `semantic-style-transfer-world-model` | the experiment the runs go to; created if missing |
 | `artifact_location` | empty | where a **new** experiment keeps its files: a folder, `s3://bucket/path`, ...; empty = `./mlruns` with a database file, the server's store with a server. Fixed when the experiment is created |
-| `run_name` | empty | empty = the trainboard run id |
+| `run_name` | empty | empty = the run id, e.g. `20261217-210512-semantic` |
 | `tags` | `{model: sstwm-v1.0}` | tags added to every run, e.g. `{machine: desktop, data: art-v2}` |
 | `images` | `true` | the preview pictures: one every `sample_every` steps, about 1 MB each at 128 px (estimate), so about 50 MB for a 50,000-step semantic run |
 | `checkpoints` | `inference` | at the end of a stage: `none`; `inference` = `checkpoints/<stage>.pt` (what `stylize.py` needs, about 10 MB for the semantic stage); `all` = also `last.pt` (everything to resume, about 35 MB) |
 | `async_logging` | `false` | `true` = metrics are queued and sent by a background thread: worth it with a remote server, not with a database file (see [What it costs](#what-it-costs)) |
-| `system_metrics` | `false` | MLflow's own CPU, RAM and disk charts; needs `uv pip install psutil`. trainboard already samples them |
+| `system_metrics` | `true` | CPU, memory and disk every 10 s, in the run's *System metrics* tab (MLflow reads them with psutil, installed with the other dependencies) |
 | `telemetry` | `false` | MLflow 3 sends anonymous usage data to its developers unless this is `false` |
 
 Two environment variables win over the file, so a shell or a `.env` can redirect a run without
@@ -108,8 +131,8 @@ editing it: `MLFLOW_TRACKING_URI` and `MLFLOW_EXPERIMENT_NAME`.
 
 ## Three setups
 
-**1. One machine, no server (the default).** Training writes `mlflow.db` and `mlruns/` in this
-folder. Look at them whenever you like, also while training runs:
+**1. One machine, no server (the default).** Training writes `mlflow.db` and `mlruns/` in the
+repository root. Look at them whenever you like, also while training runs:
 
 ```bash
 uv run mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5000
@@ -206,14 +229,19 @@ logging (the background thread competes with PyTorch for the 4 cores), so `async
 for a database file. With a server, each direct write waits for a network round trip, and queuing is
 the better choice. On a machine short of memory, `--no-mlflow` gives back the 190 MB.
 
+The system metrics are one more background thread that reads the machine's counters every 10 s and
+writes them in one call; their cost was not measured separately. `system_metrics: false` turns them
+off.
+
 ## When something fails
 
 * **The store is not reachable when a stage starts** (server down, wrong URI): the stage stops at
   once with MLflow's error, before any training. An HTTP server is retried with growing waits first,
   which can take a few minutes; `MLFLOW_HTTP_REQUEST_MAX_RETRIES=0` makes it fail at once.
-* **The store stops answering during training:** training goes on with trainboard alone. The error
-  is printed and written to trainboard's event log, and the MLflow run is closed as FAILED if the
-  store still takes that last call. The metrics before the failure stay in MLflow.
+* **The store stops answering during training:** training goes on untracked, still writing its
+  checkpoints. The error is printed, and the MLflow run is closed as FAILED if the store still takes
+  that last call. The metrics before the failure stay in MLflow; resuming from the last checkpoint
+  with the store back continues the same run.
 * **A run stays RUNNING forever:** the process was killed without a chance to close it (`kill -9`,
   out of memory). Mark it in Python: `mlflow.MlflowClient().set_terminated(RUN_ID, "KILLED")`.
 * **"Changing param values is not allowed"** never comes from `train.py` (changed keys are skipped
@@ -221,11 +249,15 @@ the better choice. On a machine short of memory, `--no-mlflow` gives back the 19
 
 ## Design notes
 
-* **A mirror, not a replacement.** trainboard explains a run while it trains (metric meanings, gates,
-  stages still to come); MLflow keeps the history of every run on every machine, searchable, with its
-  files. One interface, two sinks: the training code did not change, so nothing it computes can.
-* **The decoder stage lives in `../utils`**, which this repository does not hold. It opens its run
-  through `stwm_utils.training.begin_stage`, so `train.py decoder` swaps that one function for the
-  MLflow-aware one for the length of the stage (`mirror_shared_stages`), and puts it back after.
-* **MLflow is imported only when a run is mirrored**, after its telemetry switch is set: the
+* **MLflow is the dashboard.** The stages used to log to a small dashboard of this project's own
+  and copy everything to MLflow. MLflow's UI already shows what that dashboard did (charts, the
+  config, pictures with a step slider, runs side by side), and what it lacked is carried by the run
+  itself: the metric meanings, the gates and the parts of a stage go in the description, the
+  progress in a tag, the machine's load in the system metrics.
+* **One interface for the stages.** The stages call `run.log`, `run.set_gate`, `run.log_image`, ...
+  and never MLflow directly, so the training code did not change when the tracker did, and nothing
+  it computes could (the tests check the weights bit for bit, with tracking on and off).
+* **One place opens every run.** Both stages open their run through
+  `stwm_utils.training.begin_stage`.
+* **MLflow is imported only when a run is tracked**, after its telemetry switch is set: the
   telemetry client starts when the package is imported.
