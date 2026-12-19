@@ -1,18 +1,23 @@
-"""Inference for semantic STWM v1.0: a clip and one or more reference images in, the clip moved into the
+"""Inference for semantic STWM v1.1: a clip and one or more reference images in, the clip moved into the
 reference's world out, object by object.
 
-    1  encode every frame with the frozen encoder; the clip's channel statistics (one set per clip, so the
-       shift cannot flicker)
+    1  encode every frame with the frozen encoder. World codes are measured the way training measures them, on
+       crops of data.crop px: the reference's is the average crop code over the references encoded at every
+       training scale, the clip's the average over all its frames (one code per clip, so the shift cannot
+       flicker). A code over a whole image would sit outside what G saw (world.crop_code)
     2  entities: Ward trees over windows of frames joined along the optical flow, cut, linked across windows,
        softened by a random walk and averaged along the flow (stwm_utils.tree and stwm_utils.memberships). The
        background is one of them: the entity that holds most of the frame border
     3  one cutoff per entity: cutoff_fraction x its thickness (twice its largest inner distance, median over the
-       clip), clamped to [cutoff_min, cutoff_max] cells; the background has background_fraction
-    4  per frame: AdaIN shift to the world code, per-entity low-pass, G, projection, blend by strength
+       clip), clamped to the range G was trained on (or [cutoff_min, cutoff_max] when set); the background has
+       background_fraction
+    4  per frame: AdaIN shift to the world code, per-entity low-pass, G with its noise map, projection, blend by
+       strength. The noise is drawn once for the first frame (seed) and carried along the optical flow, so each
+       object meets the same noise on every frame and G keeps its decision for it
     5  decode frame by frame with the causal decoder; optional MKL colour finish toward the reference
 
-Every decision that is hard (the tree cuts, which entity is the background, each entity's cutoff) is taken
-once per window or once per clip, never per frame, and what changes per frame (memberships) is soft.
+Every decision that is hard (the tree cuts, which entity is the background, each entity's cutoff, G's noise) is
+taken once per window or once per clip, never per frame, and what changes per frame (memberships) is soft.
 """
 
 from __future__ import annotations
@@ -20,6 +25,7 @@ from __future__ import annotations
 import multiprocessing as mp
 import os
 import time
+import warnings
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import Future, ProcessPoolExecutor
@@ -38,9 +44,9 @@ from stwm_utils.flow import dis_flow
 from stwm_utils.memberships import feature_distances, smooth_in_time, walk
 from stwm_utils.tree import block_flow, border_cells, build_tree, cut, link, pad_border, window_edges, windows
 
-from .config import StylizeCfg
+from .config import EntityCfg, StylizeCfg
 from .generator import Generator
-from .world import fixed_map, guide, lowpass, project, shift, world_code
+from .world import carry, crop_code, fixed_map, guide, lowpass, project, shift
 
 CHUNK = 8  # frames per encoder and generator batch
 R = TypeVar("R")  # what in_order's function returns
@@ -63,6 +69,8 @@ class Prepared:
     z: torch.Tensor             # (T, C, h, w) float32: standardised latents
     w_src: torch.Tensor         # (1, 2C): the clip's world code
     w_dst: torch.Tensor         # (1, 2C): the reference's world code
+    back: np.ndarray            # (T, 2, h, w) float32: where each cell of frame t was in frame t - 1, in cells
+                                # (dy, dx); zeros for the first frame
     labels: np.ndarray          # (T, h, w) int64: hard entity labels, ids stable along the clip
     memberships: np.ndarray     # (T, K, h, w) float32: soft entity memberships
     style: np.ndarray           # the first reference image (for the colour finish)
@@ -140,12 +148,34 @@ def background_entity(labels: np.ndarray, k: int) -> int:
     return int(np.bincount(ring, minlength=k).argmax())
 
 
-def cutoffs(labels: np.ndarray, k: int, s: StylizeCfg) -> tuple[np.ndarray, int]:
+TRAINED_CUTOFFS = (EntityCfg.cutoff_min, EntityCfg.cutoff_max)
+
+
+def cutoff_bounds(s: StylizeCfg, trained: tuple[float, float] = TRAINED_CUTOFFS) -> tuple[float, float]:
+    """The bounds of every entity's cutoff: the settings, where set (above 0), else the range G was trained on."""
+    return (s.cutoff_min if s.cutoff_min > 0 else trained[0], s.cutoff_max if s.cutoff_max > 0 else trained[1])
+
+
+def cutoffs(labels: np.ndarray, k: int, s: StylizeCfg,
+            trained: tuple[float, float] = TRAINED_CUTOFFS) -> tuple[np.ndarray, int]:
     """(k,) cutoff of each entity in cells, and the background entity."""
     bg = background_entity(labels, k)
     frac = np.full(k, s.cutoff_fraction, np.float32)
     frac[bg] = s.background_fraction if s.background_fraction >= 0 else s.cutoff_fraction
-    return np.clip(frac * thickness(labels, k), s.cutoff_min, s.cutoff_max).astype(np.float32), bg
+    lo, hi = cutoff_bounds(s, trained)
+    return np.clip(frac * thickness(labels, k), lo, hi).astype(np.float32), bg
+
+
+def clip_noise(G: Generator, back: np.ndarray, seed: int) -> torch.Tensor:
+    """G's noise for a clip (T, noise channels, h, w): drawn once for the first frame from `seed`, then carried from
+    each frame to the next along the flow (world.carry), never drawn again."""
+    T, _, h, w = back.shape
+    gen = torch.Generator().manual_seed(seed)
+    out = torch.empty(T, G.noise_channels, h, w)
+    out[0] = G.noise(1, h, w, gen)[0]
+    for t in range(1, T):
+        out[t] = carry(out[t - 1:t], torch.from_numpy(back[t:t + 1]))[0]
+    return out
 
 
 class SemanticSTWM:
@@ -153,7 +183,8 @@ class SemanticSTWM:
     with inference settings. Use load() for a checkpoint written by `train.py semantic`."""
 
     def __init__(self, E: Encoder, stats: LatentStats, D: CausalDecoder, G: Generator, settings: StylizeCfg,
-                 scales: list[int], device: str | torch.device = "cpu"):
+                 scales: list[int], crop: int = 128, cutoff_range: tuple[float, float] = TRAINED_CUTOFFS,
+                 device: str | torch.device = "cpu"):
         self.device = torch.device(device)
         self.E, self.stats = E.to(self.device).eval(), stats.to(self.device)
         # G channels-last, as in training: its convolutions run about 1.3x faster in that layout (D switches
@@ -164,6 +195,8 @@ class SemanticSTWM:
                 p.requires_grad_(False)
         self.settings, self.scales = settings, list(scales)
         self.stride = E.info.stride
+        self.crop = crop // self.stride                        # cells: the crop world codes were measured on
+        self.cutoff_range = (float(cutoff_range[0]), float(cutoff_range[1]))
 
     @classmethod
     def load(cls, path: str | Path, settings: StylizeCfg | None = None,
@@ -175,9 +208,11 @@ class SemanticSTWM:
         stats = LatentStats.from_state(E.info.channels, ck["stats"])
         D = CausalDecoder(E.info.channels, **ck["decoder_args"])
         D.load_state_dict(ck["decoder"])
-        G = Generator(E.info.channels, ck["code_dim"], **ck["generator_args"])
+        # a v1.0 checkpoint has no noise input and was trained on cutoffs up to 6 cells
+        G = Generator(E.info.channels, ck["code_dim"], **{"noise_channels": 0, **ck["generator_args"]})
         G.load_state_dict(ck["generator"])
-        return cls(E, stats, D, G, settings or StylizeCfg(), ck["scales"], device)
+        return cls(E, stats, D, G, settings or StylizeCfg(), ck["scales"], ck.get("crop", 128),
+                   tuple(ck.get("cutoff_range", (0.5, 6.0))), device)
 
     def with_options(self, **options) -> StylizeCfg:
         """The model's settings with some fields replaced (StylizeCfg names); None leaves a field as it is."""
@@ -197,12 +232,23 @@ class SemanticSTWM:
         return torch.cat(out)
 
     @torch.no_grad()
-    def world(self, styles: list[np.ndarray], size: int) -> torch.Tensor:
-        """World code (1, 2C) of one or more reference images (RGB uint8), each encoded at short side `size`:
-        the mean and log std of each channel over the cells of all of them together."""
-        cells = [self.encode(crop_to_multiple(resize_short(st, size)[None], self.stride))[0].flatten(1)
-                 for st in styles]
-        return world_code(torch.cat(cells, 1)[None, :, None, :])
+    def world(self, styles: list[np.ndarray]) -> torch.Tensor:
+        """World code (1, 2C) of one or more reference images (RGB uint8), measured as training measures it: each
+        reference encoded at every training scale, the code of every crop of data.crop px (tiled at half a crop),
+        averaged."""
+        lat = [self.encode(crop_to_multiple(resize_short(st, size)[None], self.stride))
+               for st in styles for size in self.scales]
+        codes = [crop_code(z, self.crop) for z in lat]
+        return torch.cat(codes).mean(0, keepdim=True)
+
+    def back_flows(self, frames: np.ndarray) -> np.ndarray:
+        """(T, 2, h, w) float32: for each frame, where each latent cell was in the previous frame (dy, dx) in cells,
+        from the optical flow; zeros for the first frame."""
+        T, H, W = frames.shape[:3]
+        out = np.zeros((T, 2, H // self.stride, W // self.stride), np.float32)
+        for t in range(1, T):
+            out[t] = block_flow(dis_flow(frames[t], frames[t - 1]), self.stride).transpose(2, 0, 1)
+        return out
 
     # ------------------------------------------------------------------------------------------ entities
 
@@ -235,8 +281,9 @@ class SemanticSTWM:
         ids = np.unique(labels)  # compact ids 0..K-1
         return np.searchsorted(ids, labels)
 
-    def memberships(self, labels: np.ndarray, z: torch.Tensor, frames: np.ndarray, s: StylizeCfg) -> np.ndarray:
-        """Soft memberships (T, K, h, w) float32: a random walk from the hard labels, averaged along the flow."""
+    def memberships(self, labels: np.ndarray, z: torch.Tensor, back: np.ndarray, s: StylizeCfg) -> np.ndarray:
+        """Soft memberships (T, K, h, w) float32: a random walk from the hard labels, averaged along the flow
+        (back: back_flows of the frames)."""
         T = labels.shape[0]
         K = int(labels.max()) + 1
         mem = np.empty((T, K) + labels.shape[1:], np.float32)
@@ -244,7 +291,7 @@ class SemanticSTWM:
         for t in range(T):
             m = walk(labels[t], K, feature_distances(z[t].double().numpy()), s.walk_steps)
             if s.temporal > 0 and t > 0:
-                m = smooth_in_time(m, prev, block_flow(dis_flow(frames[t], frames[t - 1]), self.stride), s.temporal)
+                m = smooth_in_time(m, prev, back[t].transpose(1, 2, 0), s.temporal)
             mem[t] = prev = m
         return mem
 
@@ -252,9 +299,10 @@ class SemanticSTWM:
 
     @torch.no_grad()
     def move(self, z: torch.Tensor, w_src: torch.Tensor, w_dst: torch.Tensor, masks: torch.Tensor,
-             sigmas: torch.Tensor, s: StylizeCfg) -> torch.Tensor:
+             sigmas: torch.Tensor, s: StylizeCfg, noise: torch.Tensor | None = None) -> torch.Tensor:
         """Latents (n, C, h, w) -> moved latents: shift, keep each entity's coarse bands, G writes the rest,
-        blend by strength. masks (n, K, h, w), sigmas (K,) in cells, codes (1, 2C)."""
+        blend by strength. masks (n, K, h, w), sigmas (K,) in cells, codes (1, 2C), noise (n, noise channels, h, w)
+        (None = zeros)."""
         n = z.shape[0]
         zt = shift(z, w_src, w_dst) if s.shift else z
         sig = sigmas[None].expand(n, -1)
@@ -262,7 +310,7 @@ class SemanticSTWM:
         fixed = fixed_map(masks, s.slack)
         cl = torch.channels_last
         g = self.G(kept.contiguous(memory_format=cl), guide(masks, sig, fixed).contiguous(memory_format=cl),
-                   w_dst.expand(n, -1))
+                   w_dst.expand(n, -1), noise)
         out = project(kept, g, masks, sig, fixed)
         return zt + s.strength * (out - zt)
 
@@ -279,30 +327,37 @@ class SemanticSTWM:
         size = self.frame_size(s)
         src = crop_to_multiple(np.stack([resize_short(f, size) for f in frames[:s.max_frames]]), self.stride)
         z = self.encode(src)
-        T, C, h, w = z.shape
-        w_src = world_code(z.permute(1, 0, 2, 3).reshape(1, C, T, h * w))  # the whole clip: one shift, no flicker
-        w_dst = self.world(styles, s.style_size)
+        w_src = crop_code(z, self.crop)  # the whole clip: one shift, no flicker
+        w_dst = self.world(styles)
         timing["encode"] = time.perf_counter() - t0
         t0 = time.perf_counter()
+        back = self.back_flows(src)
         labels = self.labels(z, src, s)
-        mem = self.memberships(labels, z, src, s)
+        mem = self.memberships(labels, z, back, s)
         timing["entities"] = time.perf_counter() - t0
-        return Prepared(src, z, w_src, w_dst, labels, mem, styles[0], timing)
+        return Prepared(src, z, w_src, w_dst, back, labels, mem, styles[0], timing)
 
     @torch.no_grad()
     def render(self, prep: Prepared, **options) -> SemanticResult:
         """Move prepared latents into the world and decode, with the shape knobs of `options` (StylizeCfg fields:
-        cutoff_fraction, background_fraction, cutoff_min, cutoff_max, slack, strength, shift, colour)."""
+        cutoff_fraction, background_fraction, cutoff_min, cutoff_max, slack, strength, shift, colour, seed)."""
         s = self.with_options(**options)
         timing = dict(prep.timing)
-        sig, bg = cutoffs(prep.labels, prep.memberships.shape[1], s)
+        lo, hi = cutoff_bounds(s, self.cutoff_range)
+        if lo < self.cutoff_range[0] or hi > self.cutoff_range[1]:
+            warnings.warn(f"cutoffs [{lo:g}, {hi:g}] reach outside the range G was trained on "
+                          f"[{self.cutoff_range[0]:g}, {self.cutoff_range[1]:g}] cells: G never saw such inputs",
+                          stacklevel=2)
+        sig, bg = cutoffs(prep.labels, prep.memberships.shape[1], s, self.cutoff_range)
         t0 = time.perf_counter()
         sigmas = torch.from_numpy(sig).to(self.device)
         w_src, w_dst = prep.w_src.to(self.device), prep.w_dst.to(self.device)
+        noise = clip_noise(self.G, prep.back, s.seed)
         out, state = np.empty_like(prep.source), None
         for i in range(0, len(out), CHUNK):
             zm = self.move(prep.z[i:i + CHUNK].to(self.device), w_src, w_dst,
-                           torch.from_numpy(prep.memberships[i:i + CHUNK]).to(self.device), sigmas, s)
+                           torch.from_numpy(prep.memberships[i:i + CHUNK]).to(self.device), sigmas, s,
+                           noise[i:i + CHUNK].to(self.device))
             for j in range(zm.shape[0]):
                 x, state = self.D.step(zm[j:j + 1], state)
                 out[i + j] = to_uint8(x.clamp(0, 1).cpu())[0]

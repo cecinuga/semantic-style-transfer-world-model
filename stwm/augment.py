@@ -1,4 +1,4 @@
-"""Augmenting what the critics see, so they cannot memorise a small set of images.
+"""Augmenting what the critic sees, so it cannot memorise a small set of images.
 
 With a few thousand images a critic learns its real set by heart within a few thousand steps and
 its gradients turn into noise: the main way GANs fail on small data (Karras et al., 2020, ADA;
@@ -74,7 +74,10 @@ class AdaptiveP:
         return r
 
     def state_dict(self) -> dict:
-        return {"p": self.p}
+        """p and the evidence gathered since the last update, so a resumed run moves p exactly as an uninterrupted
+        one would."""
+        return {"p": self.p, "signs": list(self._signs)}
 
     def load_state_dict(self, state: dict) -> None:
         self.p = float(state.get("p", self.p))
+        self._signs = [float(v) for v in state.get("signs", [])]

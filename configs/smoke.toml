@@ -49,12 +49,6 @@ film_hidden = 32
 [critic]
 widths = [32, 48]
 blocks = [1, 1]
-patch = 4
-patch_width = 32
-patch_blocks = 1
-patch_hidden = 32
-patches = 2
-refs = 2
 
 [semantic]
 steps = 12
@@ -68,7 +62,6 @@ ckpt_every = 6
 val_items = 4
 
 [stylize]
-style_size = 64
 window = 4
 overlap = 1
 walk_steps = 4

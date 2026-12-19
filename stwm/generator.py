@@ -1,6 +1,7 @@
-"""The generator G: kept coarse bands + world code -> the detail the world would put there. No attention.
+"""The generator G: kept coarse bands + world code + noise -> one plausible detail the world would put there.
+No attention.
 
-    input   s (C ch) + guide maps (log cutoff, outlines, fixed cells)  --1x1-->  width
+    input   s (C ch) + guide maps (log cutoff, outlines, fixed cells) + noise (noise_channels)  --1x1-->  width
     body    ConvNeXt blocks (7x7 depthwise, LayerNorm, FiLM from the world code, pointwise MLP)
             at one or more resolutions: level i runs at 1/2^i of the latent grid
     head    LayerNorm, 1x1 to C channels, zero-initialised: at step 0 G writes nothing and z' = s
@@ -8,6 +9,11 @@
 FiLM (Perez et al., 2018): after each block's LayerNorm, x <- (1 + gamma(w)) x + beta(w), with gamma
 and beta from a small MLP of the world code. That is the only way the world enters, so the code
 cannot carry layout (it is an orderless statistic) and the same G serves every world.
+
+Noise: the detail above a coarse cutoff is not a function of the coarse bands (a lamp's outline fits many
+trees), so a G without noise can only give one answer per shape, and under an L1 target that answer is the
+quiet median. A per-cell Gaussian noise map lets G draw one of many plausible fills. At inference the map is
+drawn once per clip and carried along the motion (world.carry), so each object keeps its decision.
 
 Levels make the generator general across resolutions. The receptive field of one level of n blocks
 of k x k is 1 + n (k - 1) cells; at 128 px training crops (16 x 16 cells) one level of 6 blocks
@@ -43,12 +49,12 @@ class Generator(nn.Module):
     """widths[i] channels and blocks[i] FiLM blocks at level i (1/2^i of the latent grid)."""
 
     def __init__(self, channels: int, code_dim: int, widths=(128,), blocks=(6,), expand: int = 4, kernel: int = 7,
-                 film_hidden: int = 128, layer_scale: float = 0.1):
+                 film_hidden: int = 128, layer_scale: float = 0.1, noise_channels: int = 8):
         super().__init__()
         assert len(widths) == len(blocks) and len(widths) >= 1, "one width and one block count per level"
-        self.channels, self.code_dim = channels, code_dim
+        self.channels, self.code_dim, self.noise_channels = channels, code_dim, noise_channels
         self.widths, self.blocks = list(widths), list(blocks)
-        self.stem = nn.Conv2d(channels + GUIDE_CHANNELS, widths[0], 1)
+        self.stem = nn.Conv2d(channels + GUIDE_CHANNELS + noise_channels, widths[0], 1)
         self.levels = nn.ModuleList(
             nn.ModuleList(FiLMBlock(wd, expand, layer_scale, kernel) for _ in range(n))
             for wd, n in zip(widths, blocks))
@@ -73,15 +79,24 @@ class Generator(nn.Module):
                 scale *= 2
         return rf
 
-    def forward(self, s: torch.Tensor, guide: torch.Tensor, code: torch.Tensor) -> torch.Tensor:
-        """s (B, C, h, w) kept bands, guide (B, 3, h, w), code (B, code_dim) -> g (B, C, h, w)."""
+    def noise(self, b: int, h: int, w: int, gen: torch.Generator | None = None,
+              device: torch.device | str = "cpu") -> torch.Tensor:
+        """A standard Gaussian noise map (b, noise_channels, h, w), drawn from `gen`."""
+        return torch.randn(b, self.noise_channels, h, w, generator=gen).to(device)
+
+    def forward(self, s: torch.Tensor, guide: torch.Tensor, code: torch.Tensor,
+                noise: torch.Tensor | None = None) -> torch.Tensor:
+        """s (B, C, h, w) kept bands, guide (B, 3, h, w), code (B, code_dim), noise (B, noise_channels, h, w) or
+        None (zeros: the noise map's mean) -> g (B, C, h, w)."""
+        if noise is None:
+            noise = s.new_zeros(s.shape[0], self.noise_channels, *s.shape[-2:])
         film = self.film(code)
         chunks, i = [], 0
         for wd, n in zip(self.widths, self.blocks):
             for _ in range(n):
                 chunks.append((film[:, i:i + wd], film[:, i + wd:i + 2 * wd]))
                 i += 2 * wd
-        x = self.stem(torch.cat([s, guide], 1))
+        x = self.stem(torch.cat([s, guide, noise], 1))
         skips, j = [], 0
         for lv, blocks in enumerate(self.levels):
             if lv > 0:
