@@ -1,4 +1,4 @@
-# Semantic STWM v1.0: tracking training with MLflow
+# Semantic STWM v1.1: tracking training with MLflow
 
 How to follow, compare and keep the training runs of `scripts/train.py` with
 [MLflow](https://mlflow.org/docs/latest/ml/tracking/), whose web UI is this repository's training
@@ -95,8 +95,8 @@ the top left once (the UI remembers it). Then open the experiment `semantic-styl
 Each row of its table is a stage (a run):
 
 * **The runs table.** Add the columns that tell runs apart at a glance: the tag `progress` (where a
-  running stage is and how long it has left), the `gate.*` tags, and metrics such as `val/rec_ratio`
-  or `val/moved`. The table's *Auto-refresh* keeps them current.
+  running stage is and how long it has left), the `gate.*` tags, and metrics such as `val/fit`
+  or `val/moved_gain`. The table's *Auto-refresh* keeps them current.
 * **Overview** (click a run): the description explains the stage: its parts, its gates with their
   current status and value, the models with their sizes, what each picture shows, and what every
   metric means and which way is better. Read it once; the charts make sense after it.
@@ -119,7 +119,7 @@ Every key is optional. `--mlflow PATH` reads another file, so one file per desti
 | `experiment` | `semantic-style-transfer-world-model` | the experiment the runs go to; created if missing |
 | `artifact_location` | empty | where a **new** experiment keeps its files: a folder, `s3://bucket/path`, ...; empty = `./mlruns` with a database file, the server's store with a server. Fixed when the experiment is created |
 | `run_name` | empty | empty = the run id, e.g. `20261217-210512-semantic` |
-| `tags` | `{model: sstwm-v1.0}` | tags added to every run, e.g. `{machine: desktop, data: art-v2}` |
+| `tags` | `{model: sstwm-v1.1}` | tags added to every run, e.g. `{machine: desktop, data: art-v2}` |
 | `images` | `true` | the preview pictures: one every `sample_every` steps, about 1 MB each at 128 px (estimate), so about 50 MB for a 50,000-step semantic run |
 | `checkpoints` | `inference` | at the end of a stage: `none`; `inference` = `checkpoints/<stage>.pt` (what `stylize.py` needs, about 10 MB for the semantic stage); `all` = also `last.pt` (everything to resume, about 35 MB) |
 | `async_logging` | `false` | `true` = metrics are queued and sent by a background thread: worth it with a remote server, not with a database file (see [What it costs](#what-it-costs)) |
@@ -181,15 +181,15 @@ http://localhost:5000`).
 
 **Compare runs.** In the experiment's table, tick two or more runs and press *Compare*: params that
 differ are highlighted, and the charts overlay every metric. Add columns for the numbers you care
-about (`val/rec_ratio`, `val/moved`, the `gate.*` tags) to see a whole series of runs at once.
+about (`val/realism`, `val/fit`, `val/moved_gain`, the `gate.*` tags) to see a whole series of runs at once.
 
 **Search.** The search box takes a filter. Names with dots or slashes go in backticks:
 
 ```text
 tags.stage = 'semantic'
-params.`semantic.batch` = '16' and params.`critic.sees` = 'detail'
+params.`semantic.batch` = '16' and params.`semantic.samples` = '2'
 tags.`gate.keeps_the_shape` = 'pass'
-metrics.`val/moved` > 0.2
+metrics.`val/moved_gain` > 0
 ```
 
 **From Python**, for a notebook or a script that picks a run and stylises with its checkpoint:
@@ -199,7 +199,7 @@ import mlflow
 
 mlflow.set_tracking_uri("sqlite:///mlflow.db")
 runs = mlflow.search_runs(experiment_names=["semantic-style-transfer-world-model"],
-                          filter_string="tags.stage = 'semantic' and metrics.`val/moved` > 0.2",
+                          filter_string="tags.stage = 'semantic' and metrics.`val/moved_gain` > 0",
                           order_by=["metrics.`val/rec_ratio` ASC"])
 best = runs.iloc[0]
 ckpt = mlflow.artifacts.download_artifacts(run_id=best.run_id, artifact_path="checkpoints/semantic.pt",
