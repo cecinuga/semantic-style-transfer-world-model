@@ -50,10 +50,10 @@ def test_dynamics_starts_as_copy_last():
     assert torch.allclose(pred, copy)
 
 
-def test_jepa_encoder_matches_the_design_size():
+def test_jepa_encoder_matches_its_stated_size():
     E = JEPAEncoder()
     assert E(torch.rand(1, 3, 64, 64)).shape == (1, 256, 8, 8)
-    assert 3.2e6 < count_params(E) < 3.6e6  # the design's E is 3.34M
+    assert 3.2e6 < count_params(E) < 3.6e6  # encoders.py states 3.34M
 
 
 def test_frozen_pretrained_architecture_without_download():

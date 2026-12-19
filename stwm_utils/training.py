@@ -2,7 +2,7 @@
 
     decoder   train D to render the frozen encoder's latents back to pixels
               (reconstruction, no labels); the semantic stage (stwm/semantic.py) trains on top of it.
-    dynamics  optional: train P_dyn on the frozen latents (world-model probe; the planned energy transfer uses it).
+    dynamics  optional: train P_dyn on the frozen latents (world-model probe).
     jepa      fallback: train E + P_dyn from scratch as a JEPA with SIGReg,
               only if the frozen open-weight encoder fails the decoder's gates.
 
@@ -238,7 +238,7 @@ How it learns, with no labels: encode a clip with the frozen encoder, add a litt
 the clip itself (L1 + SSIM + distance in the encoder's own feature space).
 
 What to watch: validation PSNR rising for video AND paintings (a big gap means the encoder dropped painted
-appearance), the noisy-latent PSNR drop staying small, and the STWM preview images getting sharper."""
+appearance), the noisy-latent PSNR drop staying small, and the closed-form preview images getting sharper."""
 
 
 def define_decoder_metrics(run, cfg: Config) -> None:
@@ -270,13 +270,13 @@ def define_decoder_metrics(run, cfg: Config) -> None:
     m("val/temporal_ratio", "Frame-to-frame change, output / input", "Mean absolute change between consecutive "
       "decoded frames divided by the same for the input clip. 1.0 = the decoder adds no flicker of its own; "
       "above 1 = it shimmers.", goal=None, group="Validation")
-    m("preview/style_closed", "STWM: share of colour distance closed", "On a held-out clip and painting "
-      f"at alpha = {cfg.transfer.alpha:g}: 1 - SWD(output, style) / SWD(input, style) on Lab pixels, before the "
-      "colour finish. Higher = the latent transport alone moves colours toward the style.", goal="max",
-      group="STWM preview")
-    m("preview/edge_corr", "STWM: edges kept", "Correlation of edge maps between stylised output and "
-      "input (1 = identical edges). Content preservation: should stay well above 0.5.", goal="max",
-      group="STWM preview")
+    m("preview/style_closed", "Closed-form transport: share of colour distance closed", "On a held-out clip and "
+      f"painting at alpha = {cfg.transfer.alpha:g}: 1 - SWD(output, style) / SWD(input, style) on Lab pixels, before "
+      "the colour finish. Higher = the latent transport alone moves colours toward the style.", goal="max",
+      group="Closed-form preview")
+    m("preview/edge_corr", "Closed-form transport: edges kept", "Correlation of edge maps between stylised output "
+      "and input (1 = identical edges). Content preservation: should stay well above 0.5.", goal="max",
+      group="Closed-form preview")
     m("optim/lr", "Learning rate", "Linear warm-up, then cosine decay to 5%.", group="Optimisation")
     m("optim/grad_norm", "Gradient norm", f"Before clipping at {dc.grad_clip:g}. Spikes mean unstable steps.",
       group="Optimisation")
@@ -317,9 +317,9 @@ def eval_decoder(E, stats, D, val_v, val_p, cfg: Config, device) -> tuple[dict[s
 
 
 @torch.no_grad()
-def stwm_preview(E, stats, D, clip: torch.Tensor, style: torch.Tensor, alphas, eps, device):
-    """STWM on one held-out clip (T, 3, H, W) and style (3, h, w), decoded by D as it is now (no colour
-    finish). Returns image rows (the input, then one per alpha) and two scores at alphas[-1]."""
+def transport_preview(E, stats, D, clip: torch.Tensor, style: torch.Tensor, alphas, eps, device):
+    """Closed-form transport (transfer.py) of one held-out clip (T, 3, H, W) toward a style (3, h, w), decoded by D
+    as it is now (no colour finish). Returns image rows (the input, then one per alpha) and two scores at alphas[-1]."""
     D.eval()
     zc = stats.norm(E(clip.to(device))).cpu()
     ot = fit_ot(zc, stats.norm(E(style[None].to(device))).cpu(), eps)
@@ -456,12 +456,12 @@ def train_decoder(cfg: Config, resume: str | None = None, mlflow: MlflowSettings
                                       caption="Columns: input frame 1, decoded, decoded from noisy latents, input "
                                               "last frame, decoded. Rows: held-out video clips, then paintings.")
                     if val_v is not None and preview_style is not None:
-                        prow, pscores = stwm_preview(E, stats, D, val_v[0], preview_style,
-                                                            [0.5 * cfg.transfer.alpha, cfg.transfer.alpha, 1.0],
-                                                            cfg.transfer.eps, device)
+                        prow, pscores = transport_preview(E, stats, D, val_v[0], preview_style,
+                                                          [0.5 * cfg.transfer.alpha, cfg.transfer.alpha, 1.0],
+                                                          cfg.transfer.eps, device)
                         thumb = to_uint8(F.interpolate(preview_style[None], size=prow[0][0].shape[:2], mode="area")[0])
                         img = grid_image([[thumb] + r for r in prow])
-                        run.log_image("STWM preview", img, step=step,
+                        run.log_image("Closed-form preview", img, step=step,
                                       caption=f"Left: the style (a held-out painting). Rows: input clip, then "
                                               f"stylised at alpha = {0.5 * cfg.transfer.alpha:g}, "
                                               f"{cfg.transfer.alpha:g} and 1, decoded by the decoder as it is now "
@@ -487,8 +487,8 @@ def train_dynamics(cfg: Config, decoder_ckpt: str | None = None, resume: str | N
     with run:
         run.note("What this stage does", "P_dyn predicts the next latent map from the previous two. It starts as "
                  "'copy the last latent' and every step of training is measured against that baseline. The "
-                 "closed-form transfer does not need it; it shows how predictable (world-model-like) the frozen latent "
-                 "is, and the planned energy-minimisation transfer uses it where optical flow fails.")
+                 "semantic generator does not need it; it shows how predictable (world-model-like) the frozen latent "
+                 "is.")
         m = run.define_metric
         m("dynamics/loss", "Prediction error", "Mean squared error between predicted and real next latents "
           "(standardised units).", goal="min", group="Training")
@@ -569,7 +569,7 @@ def train_jepa(cfg: Config, resume: str | None = None) -> Path:
           group="Training")
         m("jepa/sigreg", "SIGReg (pooled)", "Epps-Pulley distance of pooled embeddings from N(0, I) along random "
           "directions. Falls as the latents spread out; a collapse makes it jump.", goal="min", group="Training")
-        m("jepa/sigreg_local", "SIGReg (per position)", "The same on individual latent vectors (the design's proposal: "
+        m("jepa/sigreg_local", "SIGReg (per position)", "The same on individual latent vectors ("
           "keeps the per-position covariance well conditioned for transport).", goal="min", group="Training")
         m("val/gain_over_copy", "Gain over copying", "Copy-last error / prediction error on held-out video. Gate: "
           "above 1.05.", goal="max", group="Validation")

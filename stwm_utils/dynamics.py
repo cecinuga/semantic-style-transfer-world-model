@@ -7,11 +7,10 @@ latent" baseline, and every bit of training is measured against it: the
 `dynamics/gain_over_copy` metric is the error of copying divided by the error of
 predicting (above 1 means the model knows something about motion).
 
-With a frozen pretrained encoder (the STWM default), P_dyn is optional: the
-transfer step never calls it. It is trained in `train.py jepa` (where it is what
-makes the encoder a JEPA), and on its own in `train.py dynamics` as a probe of how
-predictable the frozen latent is, and for the planned energy-minimisation transfer,
-where it stands in for optical flow where flow fails.
+With a frozen pretrained encoder (the default), P_dyn is optional: neither the
+semantic stage nor inference calls it. `stwm_utils.training` trains it in
+`train_jepa` (where it is what makes the encoder a JEPA), and on its own in
+`train_dynamics` as a probe of how predictable the frozen latent is.
 """
 
 from __future__ import annotations

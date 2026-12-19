@@ -17,10 +17,10 @@ order this project tries them ("train only when really necessary"):
    joint-embedding method of the JEPA position paper. Frozen, open weights. Its
    pretraining used colour jitter and grayscale, so it is kept as a comparison,
    not as the default.
-3. ``jepa``: the design's own encoder (blur-pooled ConvNeXt, 3.34M) trained from
-   scratch as a JEPA world model with SIGReg (``train.py jepa``). Only needed if a
-   frozen encoder fails the gates (paintings reconstruct badly, style statistics
-   look alike across references).
+3. ``jepa``: this project's own encoder (blur-pooled ConvNeXt, 3.34M) trained from
+   scratch as a JEPA world model with SIGReg (``stwm_utils.training.train_jepa``).
+   Only needed if a frozen encoder fails the gates (paintings reconstruct badly,
+   style statistics look alike across references).
 
 Every encoder takes RGB in [0, 1] and returns raw features; ``LatentStats``
 standardises them per channel, which is the space the decoder and the transport map
@@ -87,7 +87,7 @@ class ConvNeXtV2Encoder(Encoder):
         overlay = dict(file=str(weights)) if weights else None
         self.body = timm.create_model(variant, pretrained=pretrained, features_only=True, out_indices=(stage,),
                                       pretrained_cfg_overlay=overlay)
-        swap_grn(self.body)  # same maths, about 2x faster encoder on a CPU (stwm/nn.py, FastGRN)
+        swap_grn(self.body)  # same maths, about 2x faster encoder on a CPU (stwm_utils/nn.py, FastGRN)
         ch = self.body.feature_info.channels()[-1]
         stride = self.body.feature_info.reduction()[-1]
         self.info = EncoderInfo(
@@ -136,9 +136,9 @@ class VICRegResNet50Encoder(Encoder):
 
 
 class JEPAEncoder(Encoder):
-    """The design's own E: blur-pooled ConvNeXt, /4 at 64 channels (2 blocks), /8 at 256 (6 blocks). 3.34M.
+    """This project's own E: blur-pooled ConvNeXt, /4 at 64 channels (2 blocks), /8 at 256 (6 blocks). 3.34M.
 
-    Trained from scratch by `train.py jepa` (next-latent prediction + SIGReg); frozen afterwards.
+    Trained from scratch by `stwm_utils.training.train_jepa` (next-latent prediction + SIGReg); frozen afterwards.
     """
 
     def __init__(self, widths: tuple[int, int] = (64, 256), depths: tuple[int, int] = (2, 6), frozen: bool = False):
@@ -186,7 +186,8 @@ def build_encoder(kind: str, variant: str = "convnextv2_tiny.fcmae", pretrained:
             enc.load_state_dict(ck["encoder"])
             enc.info.source = f"trained in this project (stage 'jepa', {checkpoint})"
         elif pretrained:
-            raise ValueError("encoder.kind = 'jepa' needs encoder.checkpoint (the output of `train.py jepa`)")
+            raise ValueError("encoder.kind = 'jepa' needs encoder.checkpoint "
+                             "(the output of stwm_utils.training.train_jepa)")
         return enc
     raise ValueError(f"unknown encoder kind {kind!r} (convnextv2, vicreg_resnet50, jepa)")
 

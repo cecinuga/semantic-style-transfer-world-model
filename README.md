@@ -330,11 +330,10 @@ default; any wider licence chosen with `--licenses` needs the attribution record
   checked against the code before them: with the defaults, all 98 logged values of the first 61
   steps of the real configuration are bit-identical to the original run's.
 * **The general code** (`stwm_utils` and the downloaders) has 47 tests of its own, the downloaders
-  against a fake server among them. When it moved into this repository, a golden master of both
-  smoke stages and a stylisation (every logged value, the weights of D and G, the stylised frames
-  and their scores) was byte-identical before and after. When MLflow replaced the project's own
-  dashboard, the same golden master, with MLflow on, gave the same metrics, gates, pictures and
-  checkpoint files in MLflow, and the same weights, frames and scores.
+  against a fake server among them. When MLflow replaced the project's own dashboard, a golden
+  master of both smoke stages and a stylisation, with MLflow on, gave the same metrics, gates,
+  pictures and checkpoint files in MLflow, and the same weights of D and G, stylised frames and
+  scores.
 
 **To reproduce:** set up the repository, fill `datasets/train/styles` and `datasets/train/video`,
 train the decoder (or reuse a decoder checkpoint), run the smoke config, then the semantic stage and stylisation, all as in

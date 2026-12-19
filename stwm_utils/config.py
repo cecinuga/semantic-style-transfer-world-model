@@ -23,7 +23,7 @@ class RunCfg:
     threads: int = 0            # torch CPU threads; 0 = all cores
     device: str = "cpu"         # "cpu", "cuda" or "mps"
     # Treat subnormal floats (below 1.2e-38) as 0 on the CPU. A semantic run slowed from 12 to 5 items/s as they
-    # built up; flushing restored 12.6 items/s with bit-identical losses over 80 steps (v1.0 README, "The first
+    # built up; flushing restored 12.6 items/s with bit-identical losses over 80 steps (README, "The first
     # training run")
     flush_denormal: bool = False
 
@@ -59,7 +59,7 @@ class EncoderCfg:
     variant: str = "convnextv2_tiny.fcmae"
     stage: int = 1              # last stage kept (1 = stride 8)
     pretrained: bool = True     # False = random weights (smoke tests only)
-    checkpoint: str = ""        # kind = jepa: the encoder trained by `train.py jepa`
+    checkpoint: str = ""        # kind = jepa: the encoder trained by stwm_utils.training.train_jepa
 
 
 @dataclass
@@ -115,7 +115,7 @@ class JepaCfg:
     sigreg_weight: float = 0.09       # LeWorldModel default
     sigreg_proj: int = 1024
     sigreg_knots: int = 17
-    local_sigreg_weight: float = 0.09  # SIGReg on per-position latents too (the design's proposal)
+    local_sigreg_weight: float = 0.09  # SIGReg on per-position latents too
     local_positions: int = 32          # positions sampled per frame for it
     log_every: int = 10
     eval_every: int = 250
