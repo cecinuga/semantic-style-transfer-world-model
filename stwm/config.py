@@ -1,9 +1,9 @@
-"""Semantic STWM v1.0's configuration: the general sections (stwm_utils.config), plus the semantic ones.
+"""Semantic STWM v1.1's configuration: the general sections (stwm_utils.config), plus the semantic ones.
 
     [latents]    the latent cache the semantic stage trains from (scales, video frames, flows, art folders)
     [entities]   the random entities training draws (how many, how smooth, cutoffs, shape slack)
-    [generator]  G's size (widths and blocks per level)
-    [critic]     the world critic and the patch critic
+    [generator]  G's size (widths and blocks per level) and its noise input
+    [critic]     the conditional world critic (training only)
     [semantic]   the training stage: losses, optimiser, augmentation, logging, gates
     [stylize]    inference: how much of each object survives, how exact the outline is, entities, video
 
@@ -41,8 +41,8 @@ class EntityCfg:
     k_max: int = 3                # entities per training crop: 1 to k_max
     smooth: float = 3.0           # cells: how smooth the random entity fields are
     temperature: float = 0.15     # softmax temperature: small = nearly hard outlines
-    cutoff_min: float = 0.5       # cells: each entity's cutoff is drawn log-uniformly in [min, max]
-    cutoff_max: float = 6.0
+    cutoff_min: float = 0.5       # cells: each entity's cutoff is drawn log-uniformly in [min, max]; inference
+    cutoff_max: float = 8.0       # keeps to this range by default (an outline-only transfer needs about 7.5)
     slack_max: int = 2            # cells: the largest band around outlines where the outline may move
     p_slack: float = 0.3          # share of training items that get a slack band (the rest keep exact outlines)
 
@@ -55,6 +55,7 @@ class GeneratorCfg:
     kernel: int = 7
     film_hidden: int = 128
     layer_scale: float = 0.1
+    noise: int = 8                # channels of Gaussian noise at G's input: G draws one of many plausible details
 
 
 @dataclass
@@ -62,35 +63,31 @@ class CriticCfg:
     widths: list[int] = field(default_factory=lambda: [128, 192])  # world critic, per level
     blocks: list[int] = field(default_factory=lambda: [2, 2])
     expand: int = 2
-    patch: int = 8                # cells per side of the patch critic's patches (64 px)
-    patch_width: int = 128
-    patch_blocks: int = 3
-    patch_hidden: int = 256
-    patches: int = 4              # patches judged per item
-    refs: int = 4                 # reference patches per item
-    # What both critics judge, real and generated alike: "latent" (the whole latent) or "detail" (z - L z, the
-    # band G writes, with the item's entities and cutoffs; the coarse layout G must keep is hidden from them)
-    sees: str = "latent"
 
 
 @dataclass
 class SemanticCfg:
-    steps: int = 50_000           # about 7 to 14 hours on a 4-core CPU at 128 px (design doc, estimate)
+    steps: int = 50_000           # time per step: measure it with the first 100 steps (README, "Cost")
     batch: int = 16
+    samples: int = 2              # samples of G per training item (different noise): the rebuild keeps the best
     lr_g: float = 2e-4
     lr_c: float = 2e-4
     beta1: float = 0.0            # StyleGAN2's Adam betas
     beta2: float = 0.99
     grad_clip: float = 10.0
-    w_rec: float = 10.0           # rebuild the latent when the world code is the image's own (MUNIT's ratio)
-    w_world: float = 1.0          # fool the world critic when the world code is another image's
-    w_patch: float = 1.0          # fool the patch critic
-    w_code: float = 1.0           # code recovery: the output's std half of the world code = the target's
+    w_rec: float = 5.0            # best-of-samples rebuild of the content's own detail (the anchor)
+    w_fit: float = 1.0            # the critic, shown the kept bands, takes G's detail for the image's real detail
+    w_world: float = 1.0          # the critic, kept bands hidden, takes G's detail for real detail of another world
+    w_code: float = 1.0           # code recovery, other image's world: the output's std half = the target's
     w_temporal: float = 1.0       # video: what changes between two frames, motion aside, is what changed in the input
-    mismatch: float = 0.5         # weight of "real latent, wrong world" negatives for the world critic
+    balance: float = 0.5          # the critic terms are re-weighted each step so that their gradient at G's last layer
+                                  # is this times the anchor's (VQGAN's adaptive weight); 0 = fixed weights
+    mismatch_world: float = 0.5   # critic negatives "real detail, wrong world" (only when the codes are far)
+    mismatch_place: float = 0.5   # critic negatives "real detail of the same world, from elsewhere in the image"
     r1_gamma: float = 1.0         # R1 penalty on real latents (Mescheder et al., 2018)
     r1_every: int = 16            # lazy R1 (StyleGAN2): every n steps, scaled by n
-    ema: float = 0.999            # moving average of G's weights, used for evaluation and saved for inference
+    ema: float = 0.999            # moving average of G's weights, used for evaluation and saved for inference;
+                                  # warmed up: decay (1 + step) / (10 + step) until it reaches this
     aug_p: float = 0.2            # initial augmentation probability (augment.py)
     aug_target: float = 0.6       # ADA target for the critic's sign accuracy on real latents
     aug_speed: float = 0.01       # change of p per update
@@ -103,11 +100,15 @@ class SemanticCfg:
     eval_every: int = 500
     sample_every: int = 1000
     ckpt_every: int = 1000
-    val_items: int = 8            # held-out content crops and worlds for the validation numbers and pictures
-    gate_rec: float = 0.7         # rebuild error / blur-only error, below this
-    gate_world_effect: float = 0.05  # how much the output changes between worlds, above this
-    gate_moved: float = 0.2       # share of the distance to the target world closed, above this
-    gate_drift: float = 0.15      # kept bands moved by G, relative, below this
+    val_items: int = 64           # held-out content crops for the validation numbers (3 target worlds each)
+    # Gates, measured on held-out crops with the moving average of G and fixed noise. First guesses, to be set
+    # from runs: each is passed by a good sampler and failed by G at initialisation (tests/test_semantic.py).
+    gate_realism: float = 0.5     # SWD(G's detail, real detail) / SWD(no detail, real detail), below this
+    gate_fit: float = 0.9         # best-of-samples rebuild error / no-detail error at a cutoff of fit_sigma, below
+    fit_sigma: float = 1.0        # cells: the cutoff of the "fits the shape" gate (detail mostly fixed by s)
+    gate_world_effect: float = 0.05  # how much G's detail changes between worlds, above this
+    gate_drift: float = 1.2       # kept bands moved by G / moved by the content's own detail, below this
+    gate_flicker: float = 1.3     # held-out video: output change / input change between frames, motion aside
 
 
 @dataclass
@@ -115,8 +116,8 @@ class StylizeCfg:
     cutoff_fraction: float = 0.1     # each entity keeps its structure coarser than this fraction of its thickness:
                                      # about 0.05 keeps parts (car -> carriage), 0.25 only the outline (lamp -> tree)
     background_fraction: float = -1.0  # the same for the background entity; < 0 = cutoff_fraction
-    cutoff_min: float = 0.5          # cells: bounds of every entity's cutoff
-    cutoff_max: float = 8.0
+    cutoff_min: float = 0.0          # cells: bounds of every entity's cutoff; 0 = the range G was trained on
+    cutoff_max: float = 0.0          # (entities.cutoff_min / cutoff_max, saved in the checkpoint)
     slack: int = 0                   # cells an outline may move: 0 = exact outlines
     strength: float = 1.0            # 0 = the input (after the shift), 1 = the generator's full result
     shift: bool = True               # move the clip's channel statistics to the world first (zero weights)
@@ -129,8 +130,9 @@ class StylizeCfg:
     walk_steps: int = 24             # soft entity edges (random walk); 0 = hard
     temporal: float = 0.8            # entity memberships averaged along the optical flow
     frame_size: int = 0              # short side processed (px); 0 = the largest training scale (latents.scales)
-    style_size: int = 256            # short side of the reference image(s): the world code needs statistics only
     colour: float = 0.0              # MKL colour finish toward the reference (0 = off, 1 = full)
+    seed: int = 0                    # G's noise: drawn once per clip, carried along the motion; another seed
+                                     # gives another plausible detail
     max_frames: int = 240
     workers: int = 1                 # processes building the windows' entity trees at once (the same labels for
                                      # any number); 0 = one per CPU core. Each holds one window's tree, ~0.8 GB at 480p
@@ -154,6 +156,10 @@ def load_config(path: str | Path | None = None, overrides: list[str] | None = No
         raise ValueError(f"latents.scales {small} are smaller than the training crop data.crop = {cfg.data.crop}")
     if cfg.data.crop % 8:
         raise ValueError("data.crop must be a multiple of 8 (the encoder's stride)")
-    if cfg.critic.sees not in ("latent", "detail"):
-        raise ValueError(f"critic.sees must be 'latent' or 'detail', not {cfg.critic.sees!r}")
+    if cfg.semantic.samples < 1:
+        raise ValueError("semantic.samples must be at least 1")
+    if not 0 < cfg.entities.cutoff_min <= cfg.entities.cutoff_max:
+        raise ValueError("entities.cutoff_min must be positive and at most entities.cutoff_max")
+    if cfg.semantic.balance < 0:
+        raise ValueError("semantic.balance must be 0 (fixed weights) or positive")
     return cfg

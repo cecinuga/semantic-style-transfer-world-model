@@ -29,7 +29,8 @@ EXAMPLES = """examples:
   uv run scripts/stylize.py --image street.jpg --style forest.jpg --cutoff-fraction 0.05 0.1 0.25
   uv run scripts/stylize.py --video clip.avi --style a.jpg b.jpg c.jpg            # one world from three images
   uv run scripts/stylize.py --video clip.avi --style a.jpg --slack 2 --background-fraction 0.3
-  uv run scripts/stylize.py --video clip.avi --style a.jpg --strength 0.5 --colour 0.5"""
+  uv run scripts/stylize.py --video clip.avi --style a.jpg --strength 0.5 --colour 0.5
+  uv run scripts/stylize.py --image street.jpg --style forest.jpg --seed 1         # another plausible detail"""
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -58,8 +59,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="the same for the background entity; < 0 = --cutoff-fraction. "
                          f"Default: {D.background_fraction}")
     sh.add_argument("--cutoff-min", type=float, metavar="CELLS",
-                    help=f"smallest cutoff, in latent cells (8 px). Default: {D.cutoff_min}")
-    sh.add_argument("--cutoff-max", type=float, metavar="CELLS", help=f"largest cutoff. Default: {D.cutoff_max}")
+                    help="smallest cutoff, in latent cells (8 px); 0 = the smallest G was trained on. "
+                         f"Default: {D.cutoff_min}")
+    sh.add_argument("--cutoff-max", type=float, metavar="CELLS",
+                    help=f"largest cutoff; 0 = the largest G was trained on. Default: {D.cutoff_max}")
     sh.add_argument("--slack", type=int, metavar="CELLS",
                     help=f"cells an outline may move; 0 = exact outlines. Default: {D.slack}")
 
@@ -70,8 +73,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="skip the zero-weight channel shift to the world. Default: shift")
     wd.add_argument("--colour", type=float, metavar="B",
                     help=f"MKL colour finish toward the first reference, 0 = off, 1 = full. Default: {D.colour}")
-    wd.add_argument("--style-size", type=int, metavar="PX",
-                    help=f"short side the references are encoded at. Default: {D.style_size}")
+    wd.add_argument("--seed", type=int, metavar="N",
+                    help="G's noise, drawn once per clip and carried along the motion; another seed gives another "
+                         f"plausible detail. Default: {D.seed}")
 
     en = p.add_argument_group("entities")
     en.add_argument("--entities", type=int, metavar="K",
@@ -105,7 +109,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return a
 
 
-OPTIONS = ["background_fraction", "cutoff_min", "cutoff_max", "slack", "strength", "shift", "colour", "style_size",
+OPTIONS = ["background_fraction", "cutoff_min", "cutoff_max", "slack", "strength", "shift", "colour", "seed",
            "entities", "max_entities", "min_cells", "window", "overlap", "walk_steps", "temporal", "frame_size",
            "max_frames", "workers"]
 

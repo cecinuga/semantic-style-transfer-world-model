@@ -6,8 +6,8 @@ import math
 
 import torch
 
-from stwm.world import (blur, fixed_map, lowpass, outline, project, random_entities, shift, split_code, warp,
-                        world_code)
+from stwm.world import (blur, carry, crop_code, fixed_map, lowpass, outline, project, random_entities, shift,
+                        split_code, warp, world_code)
 
 
 def halves(b: int = 1, h: int = 12, w: int = 16) -> torch.Tensor:
@@ -137,3 +137,36 @@ def test_warp_follows_a_known_shift():
     back[:, 1] = -1                                             # content moved one cell to the right
     out = warp(x, back)
     assert torch.allclose(out[..., 1:], x[..., :-1]) and torch.allclose(out[..., 0], x[..., 0])
+
+
+def test_crop_code_of_a_crop_sized_map_is_its_world_code():
+    z = torch.randn(1, 4, 8, 8, generator=torch.Generator().manual_seed(7))
+    torch.testing.assert_close(crop_code(z, 8), world_code(z))
+    torch.testing.assert_close(crop_code(z, 16), world_code(z))   # a map smaller than a crop: the whole map
+
+
+def test_crop_code_sits_below_the_whole_image_code():
+    """Law of total variance: over a map whose halves differ in mean, the whole-map std also holds the variance
+    between the halves; a typical crop's does not. Training sees crop codes, so inference must measure those."""
+    g = torch.Generator().manual_seed(8)
+    z = torch.randn(1, 4, 16, 32, generator=g)
+    z[..., 16:] += 3.0
+    whole, crops = split_code(world_code(z))[1], split_code(crop_code(z, 8))[1]
+    assert (whole > 1.5).all() and (crops < 1.4).all()       # sqrt(1 + 1.5^2) = 1.8 against about 1 (+ the seam)
+    # the means agree up to the tiling, which counts border cells in fewer crops than inner ones
+    torch.testing.assert_close(split_code(crop_code(z, 8))[0], split_code(world_code(z))[0], atol=0.05, rtol=0)
+
+
+def test_carry_moves_noise_without_mixing_it():
+    """A whole-cell pan: each cell takes exactly the noise of the cell it came from (no bilinear averaging, which
+    would shrink its variance), and zero motion carries the noise unchanged."""
+    n = torch.randn(1, 3, 6, 9, generator=torch.Generator().manual_seed(9))
+    back = torch.zeros(1, 2, 6, 9)
+    assert torch.equal(carry(n, back), n)
+    back[:, 1] = -2                                             # each cell came from two cells to its left
+    out = carry(n, back)
+    assert torch.equal(out[..., 2:], n[..., :-2])
+    half = back.clone()
+    half[:, 1] = -0.4                                           # sub-cell motion: values move whole, never mix
+    vals = set(n.flatten().tolist())
+    assert set(carry(n, half).flatten().tolist()) <= vals

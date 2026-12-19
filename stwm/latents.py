@@ -26,6 +26,7 @@ with the wrong ones. The cache is resumable: files already there are not compute
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import threading
 from dataclasses import dataclass
@@ -244,12 +245,13 @@ def split(bank: LatentBank, val_share: float, val_videos: int, seed: int = 0) ->
 
 
 class CropSampler:
-    """Training items cut from the bank: a content crop and its world, a target world, reference patches, and,
-    for video content, the next kept frame and the flow between them."""
+    """Training items cut from the bank: a content crop, another crop of the same image (its world code, and the
+    critic's "wrong place" negative), a crop of another image (another world), and, for video content, the next
+    kept frame and the flow between them."""
 
-    def __init__(self, bank: LatentBank, indices: list[int], crop: int, patch: int, refs: int,
-                 content_video_ratio: float, target_art_ratio: float, temporal: bool):
-        self.bank, self.crop, self.patch, self.refs = bank, crop, patch, refs
+    def __init__(self, bank: LatentBank, indices: list[int], crop: int, content_video_ratio: float,
+                 target_art_ratio: float, temporal: bool):
+        self.bank, self.crop = bank, crop
         self.cvr, self.tar = content_video_ratio, target_art_ratio
         ok = [i for i in indices if bank.entries[i].h >= crop and bank.entries[i].w >= crop]
         okset = set(ok)
@@ -282,14 +284,23 @@ class CropSampler:
         y, x = at if at is not None else (int(rng.integers(0, h - size + 1)), int(rng.integers(0, w - size + 1)))
         return np.asarray(arr[:, y:y + size, x:x + size], dtype=np.float32), (y, x)
 
+    def _away(self, arr: np.ndarray, rng: np.random.Generator, size: int, at: tuple[int, int], tries: int = 4):
+        """A crop of arr placed away from `at`: the farthest of `tries` random places (Chebyshev distance in cells),
+        and that distance."""
+        h, w = arr.shape[-2:]
+        places = [(int(rng.integers(0, h - size + 1)), int(rng.integers(0, w - size + 1))) for _ in range(tries)]
+        far = max(places, key=lambda p: max(abs(p[0] - at[0]), abs(p[1] - at[1])))
+        return self._crop(arr, rng, size, far)[0], max(abs(far[0] - at[0]), abs(far[1] - at[1]))
+
     def item(self, rng: np.random.Generator) -> dict[str, np.ndarray]:
-        S, P = self.crop, self.patch
+        S = self.crop
         i = self._pick(rng, rng.random() < self.cvr)
         e = self.bank.entries[i]
         lat = self.bank.latent(i)
         z, at = self._crop(lat, rng, S)
-        z_code, _ = self._crop(lat, rng, S)
-        out = {"z": z, "z_code": z_code, "video": np.float32(e.kind == "video")}
+        z_code, away = self._away(lat, rng, S, at)
+        # away: how many cells z_code sits from z; at 2 or more its detail no longer lines up with z's kept bands
+        out = {"z": z, "z_code": z_code, "away": np.float32(away), "video": np.float32(e.kind == "video")}
         if e.flow is not None and e.next >= 0 and self.video_pairs:
             out["z_next"], _ = self._crop(self.bank.latent(e.next), rng, S, at)
             fl, _ = self._crop(self.bank.flow(i), rng, S, at)
@@ -301,22 +312,22 @@ class CropSampler:
         lat2 = self.bank.latent(j)
         out["z2"], _ = self._crop(lat2, rng, S)
         out["z2_code"], _ = self._crop(lat2, rng, S)
-        out["refs"] = np.stack([self._crop(lat2, rng, P)[0] for _ in range(self.refs)])
         return out
 
     def batch(self, rng: np.random.Generator, n: int) -> dict[str, torch.Tensor]:
         items = [self.item(rng) for _ in range(n)]
         return {k: torch.from_numpy(np.stack([it[k] for it in items])) for k in items[0]}
 
-    def stream(self, n: int, seed: int, prefetch: int = 4):
-        """Infinite iterator of batches, prepared in a background thread (reading crops is I/O, not compute)."""
+    def stream(self, n: int, seed: int, start: int = 0, prefetch: int = 4):
+        """Infinite iterator of the batches of steps start, start + 1, ..., prepared in a background thread (reading
+        crops is I/O, not compute). Step t's batch is drawn from its own generator, seeded by (seed, t), so a run
+        resumed at step t reads exactly the batches the uninterrupted run would have (AGENTS.md, R2)."""
         q: Queue = Queue(maxsize=prefetch)
 
         def work():
-            rng = np.random.default_rng(seed)
             try:
-                while True:
-                    q.put(self.batch(rng, n))
+                for t in itertools.count(start):
+                    q.put(self.batch(np.random.default_rng([seed, t]), n))
             except BaseException as e:  # hand the error to the training loop instead of hanging it
                 q.put(e)
 

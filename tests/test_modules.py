@@ -1,4 +1,4 @@
-"""The trained modules: shapes, initial state, receptive field, sizes; and the critics' augmentation."""
+"""The trained modules: shapes, initial state, receptive field, noise input, sizes; and the critic's augmentation."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from stwm.augment import AdaptiveP, augment
-from stwm.critics import PatchCritic, WorldCritic, random_patches
+from stwm.critics import WorldCritic
 from stwm.generator import Generator
 from stwm.world import GUIDE_CHANNELS
 from stwm_utils.nn import count_params
@@ -51,31 +51,38 @@ def test_world_code_enters_only_once_film_learns():
     assert not torch.allclose(G(s, guide, torch.randn(1, 16)), G(s, guide, torch.randn(1, 16)))
 
 
+def test_noise_enters_once_g_learns():
+    """G's noise map is one of its inputs: no effect at initialisation (zero head), different samples once trained;
+    noise None is the all-zero map, the noise's mean."""
+    G = Generator(8, 16, [16], [2], noise_channels=4).eval()
+    s, guide, code = torch.randn(2, 8, 8, 8), torch.randn(2, GUIDE_CHANNELS, 8, 8), torch.randn(2, 16)
+    assert torch.equal(G(s, guide, code, torch.randn(2, 4, 8, 8)), G(s, guide, code))
+    randomise_head(G)
+    a, b = G(s, guide, code, torch.randn(2, 4, 8, 8)), G(s, guide, code, torch.randn(2, 4, 8, 8))
+    assert not torch.allclose(a, b)
+    assert torch.equal(G(s, guide, code), G(s, guide, code, torch.zeros(2, 4, 8, 8)))
+    gen = torch.Generator().manual_seed(3)
+    n = G.noise(5, 6, 7, gen)
+    assert n.shape == (5, 4, 6, 7) and torch.equal(n, G.noise(5, 6, 7, torch.Generator().manual_seed(3)))
+
+
+def test_generator_without_noise():
+    """noise_channels 0 is a deterministic G, the layout of a v1.0 checkpoint."""
+    G = Generator(8, 16, [16], [1], noise_channels=0)
+    assert G.stem.in_channels == 8 + GUIDE_CHANNELS
+    assert G(torch.randn(1, 8, 6, 6), torch.randn(1, GUIDE_CHANNELS, 6, 6), torch.randn(1, 16)).shape == (1, 8, 6, 6)
+
+
 def test_default_sizes():
-    """The parameter counts the README quotes (192 encoder channels, code 384)."""
-    assert count_params(Generator(192, 384)) == 1_128_512
-    assert count_params(Generator(192, 384, [128, 192], [2, 4])) == 2_111_104
-    assert count_params(WorldCritic(192, 384)) == 584_577
-    assert count_params(PatchCritic(192)) == 303_361
+    """The parameter counts the README quotes (192 encoder channels, code 384, 8 noise channels)."""
+    assert count_params(Generator(192, 384)) == 1_129_536
+    assert count_params(Generator(192, 384, [128, 192], [2, 4])) == 2_112_128
+    assert count_params(WorldCritic(2 * 192 + GUIDE_CHANNELS, 384)) == 609_537
 
 
 def test_critic_shapes():
-    C = WorldCritic(16, 32, [16, 24], [1, 1])
-    assert C(torch.randn(3, 16, 8, 8), torch.randn(3, 32)).shape == (3,)
-    P = PatchCritic(16, patch=4, width=16, blocks=2, hidden=16)
-    z = torch.randn(3, 16, 8, 8)
-    patches = random_patches(z, 5, 4, torch.Generator().manual_seed(0))
-    assert patches.shape == (3, 5, 16, 4, 4)
-    assert P(patches, torch.randn(3, 2, 16, 4, 4)).shape == (3, 5)
-
-
-def test_random_patches_are_crops():
-    z = torch.arange(2 * 1 * 6 * 6.0).reshape(2, 1, 6, 6)
-    p = random_patches(z, 3, 2, torch.Generator().manual_seed(1))
-    for i in range(2):
-        for j in range(3):
-            hits = [(y, x) for y in range(5) for x in range(5) if torch.equal(z[i, :, y:y + 2, x:x + 2], p[i, j])]
-            assert hits
+    C = WorldCritic(2 * 16 + GUIDE_CHANNELS, 32, [16, 24], [1, 1])
+    assert C(torch.randn(3, 2 * 16 + GUIDE_CHANNELS, 8, 8), torch.randn(3, 32)).shape == (3,)
 
 
 def test_augment():
@@ -100,3 +107,14 @@ def test_adaptive_p_moves_toward_the_target():
         ada.observe(torch.ones(4))
         ada.update()
     assert ada.p == 0.8                                         # capped at p_max
+
+
+def test_adaptive_p_state_holds_the_pending_evidence():
+    """A run resumed between two updates of p must move p as the uninterrupted run would (AGENTS.md, R2)."""
+    ada = AdaptiveP(p=0.2, target=0.6, speed=0.1)
+    ada.observe(torch.ones(4))
+    again = AdaptiveP(p=0.5, target=0.6, speed=0.1)
+    again.load_state_dict(ada.state_dict())
+    again.observe(-torch.ones(4))
+    ada.observe(-torch.ones(4))
+    assert again.update() == ada.update() == 0.0 and again.p == ada.p

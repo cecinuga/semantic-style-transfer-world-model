@@ -21,7 +21,7 @@ run_name: ""
 
 # Tags added to every run, to filter and group runs in the MLflow UI.
 tags:
-  model: sstwm-v1.0
+  model: sstwm-v1.1
 
 images: true                 # the stages' preview pictures, with a step slider
 checkpoints: inference       # none | inference (<ckpt_dir>/<stage>.pt) | all (also last.pt, to resume elsewhere)

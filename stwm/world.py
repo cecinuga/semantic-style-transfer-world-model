@@ -1,4 +1,4 @@
-"""The zero-weight parts of semantic STWM v1.0: world code, shift, per-entity low-pass, projection, shape slack.
+"""The zero-weight parts of semantic STWM v1.1: world code, shift, per-entity low-pass, projection, shape slack.
 
 Every function works on standardised latents (B, C, h, w) and on entities given as soft masks
 (B, K, h, w) that sum to 1 over K at every cell (an unused entity is all zeros).
@@ -46,6 +46,26 @@ def world_code(z: torch.Tensor, weight: torch.Tensor | None = None, eps: float =
         mean = (z * weight).sum((2, 3)) / wsum
         var = ((z - mean[..., None, None]) ** 2 * weight).sum((2, 3)) / wsum
     return torch.cat([mean, 0.5 * torch.log(var + eps)], 1)
+
+
+def crop_code(z: torch.Tensor, crop: int) -> torch.Tensor:
+    """(N, C, h, w) latents -> (1, 2C): the average world code of crop x crop cells, over crops tiled at half a
+    crop's stride across all N maps (or the whole map, where a map is smaller than a crop).
+
+    Training computes every world code on one crop (data.crop px, e.g. 16 x 16 cells), so this is the code a typical
+    crop of these latents has. A code over a whole image or clip would not be: by the law of total variance its
+    spread also holds the variance between regions (Var = E[Var within a crop] + Var[crop mean]), so its log std
+    sits above any crop's, outside what G saw in training."""
+    codes = []
+    step = max(1, crop // 2)
+    for x in z:
+        h, w = x.shape[-2:]
+        ch, cw = min(crop, h), min(crop, w)
+        ys = list(range(0, h - ch + 1, step)) or [0]
+        xs = list(range(0, w - cw + 1, step)) or [0]
+        tiles = torch.stack([x[:, y:y + ch, xx:xx + cw] for y in ys for xx in xs])
+        codes.append(world_code(tiles))
+    return torch.cat(codes).mean(0, keepdim=True)
 
 
 def split_code(code: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -206,13 +226,20 @@ def random_entities(b: int, k_max: int, h: int, w: int, smooth: float, temperatu
 # ---------------------------------------------------------------------------------------------- motion
 
 
-def warp(x: torch.Tensor, back: torch.Tensor) -> torch.Tensor:
+def warp(x: torch.Tensor, back: torch.Tensor, mode: str = "bilinear") -> torch.Tensor:
     """Sample x (B, M, h, w) where each cell of the next frame comes from: back (B, 2, h, w) = (dy, dx) in cells
-    from the next frame to this one (bilinear, edges replicated)."""
+    from the next frame to this one (edges replicated). mode "nearest" moves values without mixing them."""
     b, _, h, w = x.shape
     yy, xx = torch.meshgrid(torch.arange(h, device=x.device, dtype=x.dtype),
                             torch.arange(w, device=x.device, dtype=x.dtype), indexing="ij")
     y = (yy[None] + back[:, 0]) / max(h - 1, 1) * 2 - 1
     xg = (xx[None] + back[:, 1]) / max(w - 1, 1) * 2 - 1
     grid = torch.stack([xg, y], -1)
-    return F.grid_sample(x, grid, mode="bilinear", padding_mode="border", align_corners=True)
+    return F.grid_sample(x, grid, mode=mode, padding_mode="border", align_corners=True)
+
+
+def carry(noise: torch.Tensor, back: torch.Tensor) -> torch.Tensor:
+    """G's noise map for the next frame: each cell takes the noise of the cell it came from (nearest, so the noise
+    keeps unit variance; a bilinear warp would average neighbours and shrink it). An object therefore meets the
+    same noise on every frame and G takes the same decision for it: decide once, then carry along the motion."""
+    return warp(noise, back, mode="nearest")

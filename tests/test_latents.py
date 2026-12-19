@@ -82,13 +82,34 @@ def test_flow_cells_of_a_known_pan():
 def test_sampler_items(bank):
     _, E, _, _, b = bank
     tr, _ = split(b, 0.05, 2, seed=0)
-    s = CropSampler(b, tr, 8, 4, 3, 1.0, 0.5, temporal=True)
+    s = CropSampler(b, tr, 8, 1.0, 0.5, temporal=True)
     batch = s.batch(np.random.default_rng(0), 6)
     C = E.info.channels
     assert batch["z"].shape == (6, C, 8, 8) and batch["z"].dtype == torch.float32
-    assert batch["refs"].shape == (6, 3, C, 4, 4)
+    assert batch["away"].shape == (6,) and "refs" not in batch
     assert batch["back"].shape == (6, 2, 8, 8) and batch["valid"].shape == (6, 1, 8, 8)
     assert batch["video"].min() == 1                            # content_video_ratio 1
     assert batch["has_next"].sum() >= 1
     stream = s.stream(2, seed=1)
     assert next(stream)["z"].shape == (2, C, 8, 8)
+
+
+def test_stream_resumes_at_any_step(bank):
+    """Step t's batch depends on (seed, t) only: a stream started at step 3 gives the 4th batch of one started at 0."""
+    _, _, _, _, b = bank
+    tr, _ = split(b, 0.05, 2, seed=0)
+    s = CropSampler(b, tr, 8, 0.5, 0.5, temporal=True)
+    it = s.stream(2, seed=5)
+    first = [next(it) for _ in range(4)][-1]
+    later = next(s.stream(2, seed=5, start=3))
+    assert first.keys() == later.keys() and all(torch.equal(first[k], later[k]) for k in first)
+
+
+def test_code_crop_sits_away_from_the_content_crop(bank):
+    """The second crop of the content image (its world code, and the critic's "wrong place" detail) is the farthest
+    of a few random places, so it rarely lands on the content crop itself."""
+    _, _, _, _, b = bank
+    tr, _ = split(b, 0.05, 2, seed=0)
+    s = CropSampler(b, tr, 4, 0.5, 0.5, temporal=False)
+    away = s.batch(np.random.default_rng(1), 64)["away"]
+    assert (away >= 2).float().mean() > 0.8
