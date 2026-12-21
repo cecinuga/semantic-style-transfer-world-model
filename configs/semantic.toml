@@ -56,6 +56,7 @@ blocks = [6]               # for larger crops add a level, e.g. widths = [128, 1
 [semantic]
 steps = 50000              # measure the time per step over the first 100 steps (README, "Cost")
 batch = 16
+ckpt_every = 500
 
 [stylize]
 cutoff_fraction = 0.1      # 0.05 keeps parts (car -> carriage), 0.25 keeps only outlines (lamp -> tree)
