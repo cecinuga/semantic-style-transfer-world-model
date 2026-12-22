@@ -415,16 +415,16 @@ Each one still needs evidence on this model before it is kept (V2).
 - **Purpose.** Semantic STWM: label-free video style transfer in the latent space of a frozen encoder.
   Design constraints (see the README): no attention, no transformers, no diffusion; training and
   inference on a desktop CPU with a few GB of RAM.
-- **Layout.** `stwm/` the semantic model, its losses, critic and training stage; `stwm_utils/` shared
+- **Layout.** `stwm/` the semantic model, its loss and training stage; `stwm_utils/` shared
   code (encoders, decoder and its training stage, data, optical flow, entity trees, MLflow tracking);
   `scripts/` command lines (`train.py`, `stylize.py`, dataset downloaders); `configs/` (`semantic.toml`
   real runs, `smoke.toml` tiny runs for tests, `mlflow.yaml` tracking); `tests/`; `docs/` (usage,
-  MLflow, open problems); `tools/` these guidelines' checks and test helpers.
+  MLflow, open problems, past versions); `tools/` these guidelines' checks and test helpers.
 - **Commands.** `uv sync --extra dev` (CPU PyTorch wheels), `uv run pytest` (about a minute on 4
   cores), `uv run python tools/check_guidelines.py` (under a minute; `--fast` skips the timing and
   memory checks; `--list` shows every check).
-- **Reference implementations.** Two-player step with a frozen critic, detached fakes, set-to-none,
-  clipping and an EMA: `train_semantic` in `stwm/semantic.py`. Frozen pretrained encoder
+- **Reference implementations.** A training step with set-to-none, a warm-up and cosine rate, clipping, an
+  EMA and draws seeded by (seed, step): `train_semantic` in `stwm/semantic.py`. Frozen pretrained encoder
   (`requires_grad_(False).eval()`): `stwm_utils/encoders.py`. Smoke checkpoints built once per test
   session: `tests/conftest.py`.
 

@@ -8,6 +8,9 @@ This is based on reading the code and the repository's own measurements (`README
 `docs/open-problems.md`). None of it has been tested by experiment here: it is a diagnosis to check, not a
 result.
 
+*Status: this analysis is of version 1.0. Version 1.2 follows the direction of its section 6 (learn inside each
+world, change worlds only at inference), with a proper score where the critic was; see the [README](../README.md).*
+
 ---
 
 ## TL;DR

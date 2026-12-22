@@ -1,260 +1,146 @@
-# Open problems after the first training run
+# Open problems of version 1.2
 
-Semantic STWM v1.0's first real training run failed its gates. Short probe runs since then explain
-part of the failure, and version 1.1 changes the objective where they point. This page lists every
-problem the first run raised, ordered by how much it blocks a working generator, with the evidence
-behind each one, the experiment that would settle it, and its status in version 1.1. The README's
-sections "The first training run" and "Version 1.1" tell the story; this page is the to-do list.
+What still stands between semantic STWM and its goal, ordered by how much it blocks, with the evidence
+behind each problem and the experiment that would settle it. The first two versions' problems, their
+measurements and how each was closed are in the [previous edition of this
+page](https://github.com/cecinuga/semantic-style-transfer-world-model/blob/aca3dfc0531ad57f2e37db333700e898812dde3d/docs/open-problems.md)
+and in [past versions](past-versions.md).
 
-Everything here was measured on one machine, a 4-core laptop CPU (Intel i5-1035G1, 8 threads, all
-cores), with PyTorch 2.15, the default configuration (`configs/semantic.toml`: 80 DAVIS videos, 948
-paintings in 2 categories, 128-pixel crops, batch 16) and seed 0, unless a line says otherwise. **One
-seed everywhere**: differences smaller than the spread between seeds would be noise, and that spread
-has not been measured yet. The version 1.1 statuses were measured on a 4-core cloud CPU (Intel Xeon,
-PyTorch 2.16) with 22 DAVIS videos and 200 paintings in 2 categories, 1,500 steps of each version
-side by side, seed 0.
+Unless a line says otherwise: a 4-core cloud CPU, 44 DAVIS videos and 224 paintings in 2 categories,
+the held-out set of version 1.1's full run (64 crops, now 8 worlds), one seed.
 
-## Summary
-
-| # | Problem | Blocks | Status |
-|---|---|---|---|
-| 1 | G writes texture unrelated to the content | the fit gate, content preservation | answered: the critic outvoted the anchor; tied to it, alignment 0.42 and the fit gate passes at 1,500 steps |
-| 2 | The critics overpower G when they see whole latents | stable training | v1.1: one critic on the detail, its push on G tied to the anchor's; the critic itself still wins its game |
-| 3 | The drift gate cannot be passed | the dashboard's verdict | solved: gated as a ratio to natural drift; v1.1 sits at the line (1.21) |
-| 4 | G closes less of the distance to the target world than the shift alone | the point of G | gate now relative to the shift; still failed at 1,500 steps |
-| 5 | Stripes in the decoded outputs | picture quality | mostly gone in v1.1 at 1,500 steps; cause unknown |
-| 6 | The held-out set is too small to rank runs | every comparison | solved for crops (64); seeds still to do |
-| 7 | Where the subnormal floats come from | speed on CPUs that cannot flush them | worked around (`run.flush_denormal`) |
-| 8 | A resumed run is not the run it resumes | exact reproduction | solved: seeds from (seed, step), checked across a real restart |
-| 9 | The generator loss is shown as a progress signal | reading the dashboard | solved |
-| 10 | Training time estimates are for another machine | planning runs | solved in the text |
-
-## 1. G writes texture unrelated to the content
-
-**Evidence.** With the image's own world code, G should put back the detail the low-pass removed.
-On 64 held-out crops (seed 123), comparing what G adds, e = out - s, with the true detail,
-d = zt - s:
-
-| | rebuild ratio | alignment ρ = ⟨e, d⟩ / (‖e‖ ‖d‖) | loudness ‖e‖ / ‖d‖ |
-|---|---|---|---|
-| first run, step 23,500 (G's moving average) | 1.25 | 0.12 | 0.84 |
-| Critics shown only the detail (probe), step 1,500 | 1.02 | 0.04 | 0.24 |
-| reference: writes nothing | 1.00 | 0 | 0 |
-| reference: another crop's true detail | 1.46 | 0.01 | 1.00 |
-
-The pattern is the same at every cutoff, including the easiest (blur below 1 cell: alignment 0.15).
-In squared terms, ratio² ≈ 1 + loudness² - 2 ρ loudness, so writing detail helps only when the
-alignment exceeds half the loudness. The first run wrote at 84% of real strength with alignment
-0.12 (0.42 was needed): it replaced each image's detail with plausible texture of the target kind,
-which is what the pictures show. The formula predicts a ratio of 1.23 for those numbers; 1.25 was
-measured.
-
-**Why the critic fix does not address it.** The critics reward detail that looks real whether or not
-it matches the content; only the rebuild loss rewards matching, and when G cannot predict the detail
-the cheapest way to lower an L1 loss is to write less, not to match better. The detail probe's
-ratio is closer to 1 only because it writes quietly; its alignment is lower.
-
-**Open question.** Is G *unable* to predict the detail from the kept bands (its inputs, its size, or
-a task that is mostly unpredictable at these cutoffs), or *prevented* by critic gradients that
-outweigh the rebuild's (G's gradient norm reached 110 in the first run, clipped to 10)?
-
-**Next experiment** (about 25 minutes). Train 1,000 steps with both critic weights at 0
-(`semantic.w_world = 0`, `semantic.w_patch = 0`) and measure alignment and loudness as above, per
-cutoff. Prediction to refute: if G can learn the rebuild, alignment at cutoffs below 2 cells rises
-well above 0.12 and the rebuild ratio falls below 1. If alignment stays near 0, no critic setting
-will save the content, and G's inputs or the rebuild task have to change.
-
-**Also worth doing.** Log alignment and loudness on the dashboard beside the rebuild ratio: the ratio
-alone cannot tell "writes nothing" from "writes the right detail, a little" or "writes the wrong
-detail, quietly".
-
-**Status (v1.1): answered, G was prevented.** The experiment above ran with version 1.1's objective
-(`semantic.w_fit = 0`, `semantic.w_world = 0`, 1,500 steps, the cloud machine): without the critic,
-alignment rose from 0.13 at step 0 to 0.42, and the fit gate passed (0.84). With the critic at fixed
-weights it was 0.07, and G's gradient norm was 21 against 1.1 without the critic: the critic's
-gradient outweighed the anchor's about 20 to 1. Version 1.1 therefore re-weights the two critic
-terms at every step so that their gradient at G's last layer is half the anchor's (`semantic.balance
-= 0.5`, the adaptive weight of VQGAN). Measured on one held-out set, G's own weights, step 1,500:
-
-| cutoff (cells) | 0.5 | 1 | 2 | 4 | 6 |
-|---|---|---|---|---|---|
-| alignment, fixed weights | 0.05 | 0.06 | 0.07 | 0.07 | 0.07 |
-| alignment, no critic | 0.76 | 0.54 | 0.37 | 0.28 | 0.22 |
-| alignment, critic tied to the anchor | 0.76 | 0.54 | 0.39 | 0.28 | 0.23 |
-| rebuild ratio (best of two), tied | 0.67 | 0.85 | 0.95 | 1.01 | 1.04 |
-
-The tied run keeps the critic-free alignment and is a little better on what the critic is for
-(realism 0.40 against 0.47, moved gain -0.09 against -0.22; one seed). Above about 4 cells the ratio
-reaches 1, as the √2 bound says it must for detail the kept bands do not decide. Alignment and
-loudness are now logged (`val/rho`, `val/energy`). Open: the two samples differ little (spread
-0.19), so the best of two barely beats one sample yet; a full run and a second seed.
-
-## 2. The critics overpower G when they see whole latents
-
-**Evidence.** In the first run the adaptive augmentation probability reached its cap of 0.8 by step
-250 and stayed there for 23,000 steps; the world critic's logit on generated latents fell from -3.7
-(step 2,000) to -9.4 (step 22,000); G's gradient norm rose from 24 to 110. The generator loss rose
-from 14 to 26 because its two critic terms did, while the rebuild and code terms fell.
-
-**Reading** (supported by one probe, not proven). The coarse bands of a generated latent are the
-content's, fixed by design, so a critic that sees them can tell generated from real by layout alone;
-G cannot change the layout, so it writes detail loud enough to drown it.
-
-**What was tried** (seed 0, compared with the first run over the same steps):
-
-| | first run | R1 γ = 10 | critics see detail only |
-|---|---|---|---|
-| augmentation probability, steps 400-499 | 0.80 | 0.80 | 0.67 |
-| critic logit on generated latents, steps 400-499 | -6.8 | -6.3 | -3.0 |
-| G's gradient norm, steps 400-499 | 66 | 78 | 22 |
-| critic logit on generated latents, steps 1,250-1,499 | -5.0 | not run | -2.3 |
-| G's gradient norm, steps 1,250-1,499 | 54 | not run | 16 |
-
-A stronger R1 penalty changed nothing (it smooths the world critic only): a negative result.
-Showing the critics only the detail band, z - L z with the item's entities, kept them from running
-away; ADA's signal r came back to its 0.6 target by step 1,500.
-
-**Still open.**
-
-* A second seed, and a run past 1,500 steps: the probability still reached its cap between steps 500
-  and 1,250 before falling back.
-* The world critic barely rejects real latents with the wrong world code any more (logit -0.17
-  against -1.9): the detail band hides the channel means. The shift sets the means in closed form,
-  so G cannot change them anyway, but how well G follows the target world under this view is not
-  measured.
-* In detail mode the patch critic judges detail patches against full-band reference patches; showing
-  it detail references too is untested.
-
-**Status (v1.1).** The critic now judges only the detail, with the kept bands as a condition that
-real and generated examples share; the evidence that it had to come from layout: a small classifier
-that sees only the coarse bands told a real crop of the target world from the content moved into it
-73% of the time on held-out crops (chance 50%). The patch critic is gone (w cannot name one
-painting's motifs), and the world check moved to a second view of the same critic with the kept
-bands hidden. Over 1,500 steps beside version 1.0 (steps 1,250 to 1,499):
-
-| | v1.0 | v1.1 |
+| # | Problem | Blocks |
 |---|---|---|
-| augmentation probability | 0.80 (cap) | 0.00 |
-| ADA's r (target 0.6) | 0.81 | 0.35 |
-| critic logit on G's output | -5.4 | -1.8 |
-| G's gradient norm | 36 | 21 |
+| 1 | Nothing in the setup can teach an analogue | the goal: lamp → tree |
+| 2 | G cannot hesitate between two answers | varied, committed detail; analogues later |
+| 3 | On the transfer, G equals the transport but does not beat it | proving G's worth beyond a rebuild |
+| 4 | The kept bands move too much in short runs | the outline's coarse bands |
+| 5 | Regions with a large cutoff are texture without form | picture quality |
+| 6 | The score sees 3 × 3 cells | structure larger than a stroke |
+| 7 | Decoded video flickers more than its input | video that looks steady |
+| 8 | No full-length run, one seed at length | every number quoted |
+| 9 | Where the subnormal floats come from | speed on CPUs that cannot flush them |
 
-With fixed weights that game was balanced but G followed the critic instead of the image (problem
-1). With the critic's push tied to the anchor's, G's gradient norm is 1.1 and the critic wins its own
-game again: the augmentation probability is at its cap, r is 0.85 and its logit on G's detail is
-about -14 (steps 1,250 to 1,499). G no longer suffers from it, since the critic's weight follows the
-anchor's gradient (0.005 by then), but a critic this sure gives flat verdicts. Open: whether it still
-teaches realism late in a full run, and a second seed.
+## 1. Nothing in the setup can teach an analogue
 
-## 3. The drift gate cannot be passed
+**Evidence.** No picture of any version shows an object replaced by another; they show colours,
+strokes and grain. The reasons are in the design, not in the training:
 
-**Evidence.** The gate asks for drift below 0.15. An output that puts back exactly the content's own
-detail, the perfect rebuild, has drift 0.38 on the held-out set (now logged as
-`val/drift_identity`). The drift of any output is ‖(L - L²) g‖ relative to the kept bands: the
-Gaussian low-pass is not a projection, and L - L² passes up to a quarter of the detail written near
-each cutoff. Real detail is about twice the size of the kept bands, so detail of natural strength
-gives 0.38. Drift grows linearly with what G writes: passing 0.15 means writing at about 40% of real
-strength, which the rebuild gate (ratio below 0.7) punishes.
+* *The latent.* The encoder is cut at 1/8 resolution after its second stage: 192 channels that
+  describe edges and strokes. At this depth 16-pixel pieces of a reference, shuffled, are recognised
+  as its world about as often as G's detail: a sign that there is little object-level meaning here to
+  learn.
+* *The shapes.* Training entities are smooth random blobs. No item ever asks what this world puts
+  where that world has a lamp.
+* *The data.* p(object | world) can only be learned from worlds that contain the object
+  ([evolution.md](evolution.md)). Two categories of paintings do not.
 
-**Options that were open:**
+**Next experiment.** Before training anything: does a deeper stage of the same frozen encoder hold
+objects? Repeat the zero-weight comparison at stage 2 (1/16, 384 channels): how often are shuffled
+pieces recognised as their world, and how often is real detail? The gap between the two is what a G
+there could learn (here it is 0.66 against 0.86). Then train with the entity trees of real images
+instead of blobs.
 
-* gate on the ratio to the perfect rebuild's drift (for example below 1.2 times `val/drift_identity`),
-  the smallest change;
-* or measure drift with a sharper filter, so the measurement stops seeing its own leak;
-* or make the projection exact (a low-pass with L² = L), which changes the model and needs its own
-  tests.
+## 2. G cannot hesitate between two answers
 
-**Status (v1.1): solved** with the first option. The gate is `val/drift_ratio` below 1.2: the
-kept bands may move at most 1.2 times as far as the content's own detail moves them. G at
-initialisation passes it (it writes nothing), and so does an oracle that writes the true detail
-(ratio 1, a test). At 1,500 steps version 1.1 sits at the line and rising (1.21 for G, 1.23 for its
-moving average; 1.18 with no critic, 0.72 with fixed critic weights): the more aligned detail G writes,
-the more it moves the kept bands, and which part of that the projection could take back is untested.
+A sample is m + a · t: one prediction plus a scaled random texture. For given kept bands its samples
+form one cloud around m. If a shape could be filled by a round tree or by a tall one, the energy score
+can only make G write their average and add grain.
 
-## 4. G closes less of the distance to the target world than the shift alone
+**What was tried.** Feeding the texture through G removes the limit, but needs one pass of G per
+sample, and at 500 equal steps it scored worse (0.673 against 0.657) at 1.5 to 2.5 times the cost.
 
-The first run's output closed 34% of the sliced Wasserstein distance to the target world, against
-37% for the zero-weight shift before G. G added nothing the shift had not; it moved latents slightly
-away. This follows from problems 1 and 2 and should be re-measured once they are solved; the gate
-(above 0.2) passes, and should probably be stated relative to the shift line instead.
+**Next experiment.** A small random code per entity and sample (8 numbers, drawn once per clip) added
+to the world code's FiLM, on top of the texture; two passes per item instead of four. Success: a lower
+score at cutoffs above 4 cells, with calibration still at 1. At the present depth we expect little
+(problem 1).
 
-**Status (v1.1):** the gate is now stated against the shift line, `val/moved_gain` above 0 (the
-share of the distance closed by the output minus the share closed by the shift alone), so the shift
-alone no longer passes it. At step 0 the gain is -0.76 (the blurred output sits further from the
-target than the shifted input). After 1,500 steps it is -0.09 with the critic tied to the anchor,
--0.19 with fixed critic weights and -0.22 with no critic, still rising: whether G passes it is a
-question for a full run.
+## 3. On the transfer, G equals the transport but does not beat it
 
-## 5. Stripes in the decoded outputs
+**Evidence.** Gaussian transport with the content's own detail, no network, is recognised as its
+target world 0.56 of the time and closes 0.48 of the distance to it; G reaches 0.60 and 0.49 (test
+images: 0.87 and 0.56 against 0.84 and 0.55). Real detail of the target would reach 0.86 and 0.49
+(0.96 and 0.56). Decoded and looked at, the transport alone is the cleaner picture: G redraws detail
+in the world's strokes, and where it has to invent a lot, it shows.
 
-From about step 1,500 on, in both the first run and the detail probe, the decoded outputs carry
-horizontal and vertical stripes, in the rebuild and in the transfers. The cause is unknown.
-Candidates and the test for each:
+**Reading.** Both numbers ask whether the detail has the target world's statistics, and the transport
+has them by construction; G writes *new* detail and keeps them. Whether new detail is better than
+recoloured detail is a question about pictures, which these numbers do not ask.
 
-* G writes axis-aligned patterns: look for peaks on the axes of the spatial spectrum of e = out - s.
-* The frozen decoder turns out-of-distribution detail into stripes: decode the reference "another
-  crop's true detail" outputs of problem 1, which hold real detail in the wrong place; stripes there
-  would point at the decoder, not G.
-* The low-pass, written as matrix products with zero padding, leaves edge structure: decode s alone
-  at large cutoffs.
+**Next experiment.** Decode both on held-out clips and compare blind, a few dozen pairs; or a
+pixel-space measure with a feature network that neither has seen.
 
-**Status (v1.1).** In the 1,500-step pictures of both versions side by side, version 1.0's outputs
-carry strong horizontal stripes and version 1.1's mostly do not, with fixed critic weights and with
-the critic tied to the anchor; faint ones remain in some crops. The cause is still not isolated: the
-change of critic, the noise input, or both.
+## 4. The kept bands move too much in short runs
 
-## 6. The held-out set is too small to rank runs
+**Evidence.** On the transfer, G moved the kept bands 1.19 times as far as the content's own detail
+does at step 500, 1.13 at step 3,000 and 1.11 at step 5,000 (1.09 on test images; the gate is 1.2).
+Real detail of the target world moves them 1.10 times as far, so the longest run is about where it
+should be. Part of the excess is there without a transfer: after 1,500 steps the ratio in the image's
+own world was 1.06, on training crops as on held-out ones, so it was not overfitting. Right at the
+cutoff G's prediction m was as loud as the truth (1.00) while agreeing with it to 0.89; a prediction
+that sure should be 0.89 as loud, and the texture comes on top.
 
-The dashboard's gates use 8 content crops and 3 target worlds. Differences in the third decimal
-(for example rebuild ratio 1.018 against 1.030) are within what another draw of 8 crops would
-change. Measuring on 64 crops took seconds. Use 64 or more for the gates, report the spread across
-crops, and compare runs on two seeds or more.
+**What was tried.** Scoring the samples at coarser resolutions too: 1.18 against 1.22 at step 1,000,
+for a worse fit (0.55 against 0.47).
 
-**Status (v1.1): solved** for the crops: 64 held-out content crops (`semantic.val_items`), each moved
-into 3 held-out worlds, with fixed noise. Comparing runs on two seeds or more is still to do.
+**Next experiment.** Only watch it over a full-length run.
 
-## 7. Where the subnormal floats come from
+## 5. Regions with a large cutoff are texture without form
 
-The first run slowed from 12 to 5 crops per second while CPU load stayed the same. Resumed from the
-step-23,000 checkpoint, flushing subnormal floats to zero (`run.flush_denormal`) gave 12.6 against
-4.9 crops per second, with all 126 logged training values of 80 steps bit-identical. Open: which
-tensors hold them (weights, Adam's second moments, activations), whether flushing stays harmless over
-a whole run (checked for 80 steps), and what happens on CPUs where PyTorch cannot flush (the setting
-prints a warning and continues slowly).
+Where the kept bands are very blurred, the filled regions show lively, varied strokes that belong to
+the world and form nothing. Version 1.1 showed blurred stripes in the same places. The texture's
+pieces are placed blindly: neither their neighbours nor the shape has a say, only their loudness (the
+gain a).
 
-## 8. A resumed run is not the run it resumes
+**Next experiment.** Choose the pieces instead of drawing them: for each tile, a few random
+candidates, and keep the one that fits its placed neighbours and m best (image quilting; Efros and
+Freeman, 2001). Still zero weights. Watch calibration, which falls if the choice is too greedy, and
+the recognised share.
 
-On resume, the data stream and the entity generator are re-seeded from the step number, so a run
-resumed at step 23,000 draws different batches from those the uninterrupted run drew (observed:
-different losses from step 23,000 on). A resumed run is a valid run, but not the same one, which
-breaks golden-master comparisons across a resume. Saving the generators' states in `last.pt` would
-make resume exact.
+## 6. The score sees 3 × 3 cells
 
-**Status (v1.1): solved** another way: every step draws its random numbers from a generator seeded
-with (seed, step), and the data stream draws batch t from (seed, t), so nothing has to be saved
-besides the step and the augmentation state. A test runs 3 + 3 resumed steps against 6 straight
-ones and finds the weights of G and the critic and the augmentation state identical.
-On real data too: a 1,500-step run whose machine restarted at step 750, resumed from its step-500
-checkpoint, logged the same 308 training numbers for steps 501 to 750 (19 metrics, every 10 steps)
-as before the restart, to the last bit.
+The energy score compares patches of 1 and 3 cells (24 pixels). A G whose detail is right in every 3 ×
+3 patch and wrong at 6 cells loses nothing. Longer range comes only from what the kept bands decide.
 
-## 9. The generator loss is shown as a progress signal
+**What was tried.** Scoring averages over 2 × 2 and 4 × 4 cells as well, with equal weight: the coarse
+scales took over, and at step 1,000 the fit was 0.55 against 0.47.
 
-The run's description lists the generator loss with "lower is better" (the dashboard used before
-MLflow also put it among its headline charts). In an adversarial setup its value mostly tracks the critics' margin, so it rose through the first run for
-reasons unrelated to quality. The headline should be the held-out gates (with problem 3's
-correction) and the alignment of problem 1.
+**Next experiment.** The same with a small weight (0.1 to 0.2), judged on calibration measured at 5
+cells.
 
-**Status (v1.1): solved.** The generator loss has no direction any more, and the description says
-to read its parts; alignment (`val/rho`), loudness (`val/energy`) and the spread between two samples
-(`val/spread`) are logged beside the gates.
+## 7. Decoded video flickers more than its input
 
-## 10. Training time estimates are for another machine
+**Evidence.** The flicker gate is measured in the latents, between two frames of a crop, and passes at
+0.71. In pixels, over the first 24 frames of four clips at 176 pixels, warp error relative to the
+input's (1 is as steady as the input):
 
-The configuration's comment (7 to 14 hours) and the README (about 8 hours, measured on a 4-core cloud
-Xeon) do not hold on this laptop: 0.65 steps per second at the start, 0.29 by step 23,000, about 48
-hours for 50,000 steps; about 0.75 steps per second with flushing, about 19 hours. State the machine
-beside every estimate.
+| | paragliding | classic-car | dog-agility | crossing |
+|---|---:|---:|---:|---:|
+| decoder alone, nothing moved | 2.4 | 1.3 | 1.1 | 0.8 |
+| transport, no G | 7.8 | 3.5 | 2.2 | 1.5 |
+| version 1.1 | 10.3 | 4.0 | 2.2 | 2.3 |
+| version 1.2 | 12.5 | 4.3 | 2.3 | 1.8 |
 
-**Status (v1.1): solved** in the text: the configuration's comment now says to measure the time per
-step over the first 100 steps, and the README's costs name the machine they were measured on.
+**Reading.** Most of it is there before G writes anything: the transport is one fixed matrix per clip,
+so it amplifies what changes from frame to frame together with everything else. The worst clip is
+mostly smooth sky, where the input's own error is almost zero. G adds up to 60% more.
+
+**Next experiment.** Split the transport's part: fixed memberships against moving ones, and full
+matrix against channel shift. Then report the pixel number in training too, on one short held-out
+clip.
+
+## 8. No full-length run, one seed at length
+
+The longest run is 5,000 steps, seed 0; a second seed ran 1,500. The two agree where they can be
+compared (step 500 and the gates), but the spread between seeds of a long run is unknown, and so is
+what 50,000 steps on all the data add.
+
+**Next experiment.** The default configuration on the full data, two seeds, about 4 hours each on a
+4-core CPU. Watch the drift ratio, the recognised share against the transport's, and calibration.
+
+## 9. Where the subnormal floats come from
+
+Version 1.0's first run slowed from 12 to 5 crops per second while CPU load stayed the same; flushing
+subnormal floats to zero (`run.flush_denormal`) brought the speed back with bit-identical losses over
+80 steps, and version 1.1's 50,000 steps ran without the slowdown. Open: which tensors hold them, and
+what happens on CPUs where PyTorch cannot flush (the setting prints a warning and continues slowly).
