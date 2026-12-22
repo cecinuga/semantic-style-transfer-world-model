@@ -1,4 +1,4 @@
-"""Semantic STWM v1.2: the Style Transfer World Model turning each object into its analogue in the style's world.
+"""Semantic STWM v1.2: a Style Transfer World Model that redraws each object with another world's detail.
 
 A frozen open-weight encoder and a trained decoder; in between, each entity of a frame (the
 background included) keeps its coarse latent bands inside its own mask, and a small convolutional

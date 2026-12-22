@@ -58,7 +58,7 @@ class GeneratorCfg:
 
 @dataclass
 class SemanticCfg:
-    steps: int = 50_000           # time per step: measure it with the first 100 steps (README, "Cost")
+    steps: int = 50_000           # time per step: measure it with the first 100 steps (docs/version-1.2.md, "Cost")
     batch: int = 16
     samples: int = 4              # samples scored per training item (different textures); they share one pass of G
     lr_g: float = 1e-3            # the peak: linear warm-up, then cosine decay to lr_floor x this

@@ -1,7 +1,7 @@
 [project]
 name = "semantic-style-transfer-world-model"
 version = "1.2.0"
-description = "Semantic STWM v1.2: attention-free, label-free video style transfer that turns each object into its analogue in the style's world"
+description = "Semantic STWM v1.2: an attention-free, label-free experiment in turning each object of a video into its analogue in another world"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

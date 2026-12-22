@@ -1,7 +1,7 @@
 # Why the semantic STWM loss cannot learn analogues
 
 An analysis of the training objective in
-[cecinuga/semantic-style-transfer-world-model](https://github.com/cecinuga/semantic-style-transfer-world-model)
+[cecinuga/stf](https://github.com/cecinuga/stf)
 (commit `b40d200`, 18 December 2026).
 
 This is based on reading the code and the repository's own measurements (`README.md`,
@@ -9,7 +9,8 @@ This is based on reading the code and the repository's own measurements (`README
 result.
 
 *Status: this analysis is of version 1.0. Version 1.2 follows the direction of its section 6 (learn inside each
-world, change worlds only at inference), with a proper score where the critic was; see the [README](../README.md).*
+world, change worlds only at inference), with a proper score where the critic was; see
+[version-1.2.md](version-1.2.md). It still does not learn analogues; the [README](../README.md) says why.*
 
 ---
 

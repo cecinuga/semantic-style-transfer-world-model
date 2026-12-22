@@ -1,9 +1,13 @@
 # Open problems of version 1.2
 
+*Version 1.2 closes this line of work: problems 1, 2 and 6 are limits of its design, and the
+[README](../README.md) says why more training will not remove them. The "next experiments" below would
+settle single questions; they are not planned as a version 1.3.*
+
 What still stands between semantic STWM and its goal, ordered by how much it blocks, with the evidence
 behind each problem and the experiment that would settle it. The first two versions' problems, their
 measurements and how each was closed are in the [previous edition of this
-page](https://github.com/cecinuga/semantic-style-transfer-world-model/blob/aca3dfc0531ad57f2e37db333700e898812dde3d/docs/open-problems.md)
+page](https://github.com/cecinuga/stf/blob/aca3dfc0531ad57f2e37db333700e898812dde3d/docs/open-problems.md)
 and in [past versions](past-versions.md).
 
 Unless a line says otherwise: a 4-core cloud CPU, 44 DAVIS videos and 224 paintings in 2 categories,

@@ -23,8 +23,8 @@ class RunCfg:
     threads: int = 0            # torch CPU threads; 0 = all cores
     device: str = "cpu"         # "cpu", "cuda" or "mps"
     # Treat subnormal floats (below 1.2e-38) as 0 on the CPU. A semantic run slowed from 12 to 5 items/s as they
-    # built up; flushing restored 12.6 items/s with bit-identical losses over 80 steps (README, "The first
-    # training run")
+    # built up; flushing restored 12.6 items/s with bit-identical losses over 80 steps (docs/past-versions.md,
+    # "The first training run")
     flush_denormal: bool = False
 
 

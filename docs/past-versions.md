@@ -1,7 +1,7 @@
 # Past versions: what each training run taught
 
 Semantic STWM has had three objectives. This page keeps the first two, with their measurements, as
-they were written at the time; the [README](../README.md) describes the current one, version 1.2, and
+they were written at the time; [version-1.2.md](version-1.2.md) describes the last one, version 1.2, and
 [open-problems.md](open-problems.md) lists what is still open. Numbers of different versions are
 comparable only inside one table: gates and held-out sets changed between versions.
 
@@ -148,4 +148,4 @@ still failed at what the model is for.
   transfer worse (−0.05 to −0.32), so the realism gate measured loudness as much as realism.
 
 What version 1.2 changed because of it is in the
-[README](../README.md#version-12-what-the-full-run-taught).
+[version 1.2 article](version-1.2.md#version-12-what-the-full-run-taught).
