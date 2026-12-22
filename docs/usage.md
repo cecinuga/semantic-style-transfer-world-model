@@ -1,4 +1,4 @@
-# Semantic STWM v1.1: usage guide
+# Semantic STWM v1.2: usage guide
 
 How to install, get the data, train and stylise. For what the model is, how it works and why, read
 the [README](../README.md) first. Training runs are tracked in MLflow, whose UI is the training
@@ -25,7 +25,7 @@ uv run scripts/get_paintings.py                                  # 600 Art Insti
 uv run scripts/get_paintings.py --categories all                 # art in 15 categories -> datasets/train/styles/<category>
 
 uv run scripts/train.py decoder                                  # D, once (skip it if you have a decoder.pt)
-uv run scripts/train.py semantic                                 # G, about 12 hours on a 4-core CPU
+uv run scripts/train.py semantic                                 # G, about 4 hours on a 4-core CPU
 uv run scripts/stylize.py --video datasets/train/video/davis-bear.avi --style forest.jpg
 ```
 
@@ -125,7 +125,7 @@ to `data.painting_dirs` (one category per folder).
 
 ```bash
 uv run scripts/train.py decoder                                   # D, once; the semantic stage keeps it frozen
-uv run scripts/train.py semantic                                  # G and its critic
+uv run scripts/train.py semantic                                  # G
 uv run scripts/train.py semantic --decoder path/to/another/decoder.pt
 uv run scripts/train.py semantic --set semantic.steps=5000 --set semantic.batch=8
 uv run scripts/train.py semantic --resume checkpoints/semantic/RUN/last.pt
@@ -152,10 +152,12 @@ The semantic stage first encodes every image and kept video frame once (cached u
 trains. It writes `checkpoints/semantic/RUN/last.pt` (everything, to resume) every
 `ckpt_every` steps and `checkpoints/semantic.pt` (what inference needs: encoder spec, statistics,
 D, the averaged G, the cutoff range it was trained on) at every evaluation. A resumed run is the run
-it resumes: step t draws its batch, entities, noise and augmentations from seeds of (run.seed, t)
-alone, and `last.pt` holds the optimisers, the moving average and the augmentation state, so 3 + 3
-resumed steps give the same weights as 6 straight ones (tested). A v1.0 `last.pt` cannot be resumed
-(its critics differ); a v1.0 `semantic.pt` still runs in `stylize.py`, as a G without noise.
+it resumes: step t draws its batch, entities and textures from seeds of (run.seed, t) alone, and
+`last.pt` holds the optimiser and the moving average, so 3 + 3 resumed steps give the same weights as 6
+straight ones (tested). After the last step the same numbers are measured once on the test folders
+(`data.test_video_dirs`, `data.test_painting_dirs`) and logged as `test/...`; with an empty test folder
+this is skipped. A `last.pt` of version 1.0 or 1.1 cannot be resumed (another objective and another G);
+their `semantic.pt` still runs in `stylize.py`, now after the full transport instead of the channel shift.
 
 Each stage is one MLflow run: the config as params, every metric at its step, the gates as tags,
 a description that explains the stage and its metrics, the pictures, the machine's CPU and memory,
@@ -170,11 +172,12 @@ The config sections and their keys:
 | `run.flush_denormal` | false (`true` in `configs/semantic.toml`) | treat subnormal floats as 0 on the CPU: same losses, 2.5 times faster late in a semantic run |
 | `data.crop` | 128 | training crop in pixels (a multiple of 8) |
 | `data.val_videos` | 2 | whole videos held out for the validation numbers |
+| `data.test_video_dirs`, `data.test_painting_dirs` | `datasets/test/video`, `datasets/test/styles` | the test set, measured once at the end of a semantic run |
 | `latents.scales` | `[128, 176]` | short sides every image and frame is encoded at; each at least `data.crop` |
 | `latents.art_dirs` | `["datasets/train/styles"]` | art folders, one subfolder per category |
 | `latents.frame_step` | 2 | keep every n-th video frame |
 | `latents.max_frames` | 300 | kept frames per video |
-| `latents.flows` | true | DIS flow between kept frames, for the temporal term |
+| `latents.flows` | true | DIS flow between kept frames, for the flicker number |
 | `latents.cache_dir` | `cache/latents` | the latent cache |
 | `latents.val_share` | 0.05 | share of each art category held out |
 | `entities.k_max` | 3 | random entities per crop, 1 to k_max |
@@ -183,24 +186,25 @@ The config sections and their keys:
 | `entities.slack_max`, `entities.p_slack` | 2, 0.3 | largest slack band in training, and the share of crops that get one |
 | `generator.widths`, `generator.blocks` | `[128]`, `[6]` | channels and FiLM blocks per level; `[128, 192]`, `[2, 4]` adds a half-resolution level |
 | `generator.expand`, `generator.kernel`, `generator.film_hidden`, `generator.layer_scale` | 4, 7, 128, 0.1 | block shape |
-| `generator.noise` | 8 | channels of Gaussian noise at G's input, so it can draw one of many plausible details; 0 = a deterministic G |
-| `critic.widths`, `critic.blocks`, `critic.expand` | `[128, 192]`, `[2, 2]`, 2 | the critic (one network, shape shown or hidden) |
 | `semantic.steps`, `semantic.batch` | 50000, 16 | training length and crops per step |
-| `semantic.samples` | 2 | samples of G per crop (different noise); the anchor keeps the closest one |
-| `semantic.lr_g`, `semantic.lr_c`, `semantic.beta1`, `semantic.beta2` | 2e-4, 2e-4, 0, 0.99 | Adam (fused) for G and the critic |
+| `semantic.samples` | 4 | samples scored per crop (different textures, one pass of G); at least 2 |
+| `semantic.lr_g`, `semantic.warmup`, `semantic.lr_floor` | 1e-3, 500, 0.05 | the peak learning rate, reached after this many steps, then a cosine decay to this share of it |
+| `semantic.beta1`, `semantic.beta2` | 0.9, 0.99 | Adam (fused) |
 | `semantic.grad_clip` | 10 | gradient norm clip |
-| `semantic.w_rec`, `w_fit`, `w_world`, `w_code`, `w_temporal` | 5, 1, 1, 1, 1 | loss weights: best-of-samples anchor, critic with the shape shown, critic with the shape hidden, code recovery, temporal (README, How it learns) |
-| `semantic.balance` | 0.5 | each step the two critic terms are re-weighted so that their gradient at G's last layer is this times the anchor's (VQGAN's adaptive weight); 0 = the fixed weights above. Logged as `semantic/adv_weight` |
-| `semantic.mismatch_place`, `semantic.mismatch_world` | 0.5, 0.5 | weights of the critic's negatives "real detail from elsewhere in the image" (shape shown) and "real detail with the wrong world code" (shape hidden, only when the codes are far apart) |
-| `semantic.r1_gamma`, `semantic.r1_every` | 1, 16 | lazy R1 penalty on real detail |
 | `semantic.ema` | 0.999 | moving average of G, used for evaluation and inference; warmed up: its decay is (1 + step) / (10 + step) until it reaches this |
-| `semantic.aug_p`, `aug_target`, `aug_speed`, `aug_every` | 0.2, 0.6, 0.01, 4 | adaptive augmentation of what the critic sees |
-| `semantic.aug_shift`, `semantic.aug_cutout` | 2, 4 | cells |
-| `semantic.content_video_ratio`, `semantic.target_art_ratio` | 0.5, 0.8 | where content and other worlds come from |
+| `semantic.content_video_ratio` | 0.5 | share of content crops taken from video frames (the rest from art) |
+| `semantic.target_art_ratio` | 0.8 | share of the held-out target worlds taken from art (the rest from video) |
 | `semantic.log_every`, `eval_every`, `sample_every`, `ckpt_every` | 10, 500, 1000, 1000 | steps |
-| `semantic.val_items` | 64 | held-out crops for the numbers (3 held-out worlds; video pairs from held-out videos for flicker) |
-| `semantic.gate_realism`, `gate_fit`, `fit_sigma` | 0.5, 0.9, 1.0 | gates: realism of G's detail below 0.5; best-of-samples rebuild at a 1-cell cutoff below 0.9 |
-| `semantic.gate_world_effect`, `gate_drift`, `gate_flicker` | 0.05, 1.2, 1.3 | gates: world effect above 0.05; drift below 1.2 times natural drift; flicker below 1.3. The sixth gate, moving further toward the target world than the shift alone, has no threshold (MLflow tags `gate.*`) |
+| `semantic.val_items`, `semantic.val_worlds` | 64, 8 | held-out crops, and the held-out worlds each is moved into |
+| `semantic.gate_fit`, `semantic.fit_sigma` | 0.6, 1.0 | gate: energy score over the score of writing nothing, at a cutoff of `fit_sigma` cells, below this (0.71 = an honest sampler that ignores the shape) |
+| `semantic.gate_calibration` | 0.8 | gate: distance between samples over distance to the truth, between this and its inverse |
+| `semantic.gate_realism` | 0.05 | gate: energy distance from G's detail to real detail, over that of writing nothing, below this |
+| `semantic.gate_moved` | 0.5 | gate: where the output sits between the channel shift alone (0) and real detail of the target world (1), above this |
+| `semantic.gate_drift`, `semantic.gate_flicker` | 1.2, 1.3 | gates: drift below this times natural drift; flicker below this. The seventh gate, the target world recognised more often than after the channel shift, has no threshold (MLflow tags `gate.*`) |
+
+A config with a key of version 1.1 that no longer exists (`critic.*`, `generator.noise`,
+`semantic.w_*`, `semantic.lr_c`, `semantic.r1_*`, `semantic.aug_*`, `semantic.balance`,
+`semantic.mismatch_*`, `semantic.gate_world_effect`) is refused with an error, not ignored.
 
 ## Stylising: `stylize.py`
 
@@ -223,7 +227,7 @@ neighbouring frames over the input's, so 1.0 is as steady as the input). Every d
 | Option | Default | What it does |
 |---|---|---|
 | `--video PATH` / `--image PATH` | | the input (one of the two) |
-| `--style PATH ...` | | one or more references; together they pick the world (their average crop code: each is encoded at every training scale and measured on crops of the training size, as training measures codes) |
+| `--style PATH ...` | | one or more references; together they pick the world (average mean, spread and channel correlation of their crops, and the texture made from them: each is encoded at every training scale and cut into crops of the training size, as in training) |
 | `--ckpt PATH` | `checkpoints/semantic.pt` | written by `train.py semantic` |
 | `--out DIR` | `outputs` | where the results go |
 | `--config PATH` | `configs/semantic.toml` | its `[stylize]` section gives the defaults below |
@@ -232,10 +236,10 @@ neighbouring frames over the input's, so 1.0 is as steady as the input). Every d
 | `--background-fraction F` | -1 | the same for the background; below 0 = `--cutoff-fraction` |
 | `--cutoff-min CELLS`, `--cutoff-max CELLS` | 0, 0 | bounds of every cutoff (a cell is 8 pixels); 0 = the range G was trained on (0.5 to 8 by default). Outside it, a warning: G never saw such inputs |
 | `--slack CELLS` | 0 | cells an outline may move; 0 = exact outlines |
-| `--strength S` | 1.0 | 0 = the input after the shift, 1 = the generator's full result |
-| `--no-shift` | shift | skip the closed-form channel shift to the world |
+| `--strength S` | 1.0 | 0 = the input after the transport (plain Gaussian style transfer), 1 = the full result |
+| `--no-shift` | shift | skip the closed-form transport of the clip's statistics to the world's |
 | `--colour B` | 0 | Lab colour finish toward the first reference (0 off, 1 full) |
-| `--seed N` | 0 | G's noise, drawn once per clip and carried along the motion; another seed gives another plausible detail |
+| `--seed N` | 0 | the world texture, drawn once per clip and carried along the motion; another seed gives another plausible detail |
 | `--entities K` | 0 | entities per window; 0 = automatic |
 | `--max-entities K` | 12 | upper bound of the automatic cut |
 | `--min-cells N` | 12 | smaller entities join their parent in the tree |
@@ -281,17 +285,16 @@ same cache.
 
 | Path | What it holds |
 |---|---|
-| `stwm/world.py` | the zero-weight parts: world code, shift, per-entity low-pass, outlines, projection, random training entities |
+| `stwm/world.py` | the zero-weight parts: world code, shift and transport, world texture, per-entity low-pass, outlines, projection, random training entities |
 | `stwm/generator.py` | G |
-| `stwm/critics.py` | the critic (training only) |
-| `stwm/augment.py` | adaptive augmentation for the critic |
+| `stwm/scores.py` | the energy score G learns from, and the energy distance the gates use |
 | `stwm/latents.py` | the latent cache and the crop sampler |
 | `stwm/semantic.py` | the training stage, its metrics and gates |
 | `stwm/pipeline.py` | inference |
 | `stwm/config.py` | the config sections of the semantic part |
 | `stwm_utils/` | the parts the semantic step builds on: `encoders.py` (the frozen encoder), `decoder.py` and `training.py` (D and its stage), `tree.py` and `memberships.py` (the entity tree and soft memberships), `flow.py`, `data.py`, `metrics.py`, `colour.py`, `transfer.py` (Gaussian transport, the decoder stage's preview), `config.py` (the general config sections), `tracking.py` (MLflow: the settings, and the run every stage writes to) |
 | `configs/` | `semantic.toml` (the defaults), `smoke.toml` (the plumbing check), `mlflow.yaml` (MLflow tracking) |
-| `docs/` | this guide, [mlflow-usage.md](mlflow-usage.md), [open-problems.md](open-problems.md) |
+| `docs/` | this guide, [mlflow-usage.md](mlflow-usage.md), [open-problems.md](open-problems.md), [past-versions.md](past-versions.md) |
 | `scripts/` | `train.py`, `stylize.py`, and the downloaders `get_davis.py`, `get_paintings.py` (with `art_categories.toml`) |
 | `tests/` | the test suite |
 | `datasets/`, `checkpoints/`, `cache/`, `outputs/`, `mlflow.db`, `mlruns/` | data, weights, the latent cache, results and the MLflow store; none of them in git |

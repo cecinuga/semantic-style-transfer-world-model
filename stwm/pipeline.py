@@ -1,22 +1,23 @@
-"""Inference for semantic STWM v1.1: a clip and one or more reference images in, the clip moved into the
+"""Inference for semantic STWM v1.2: a clip and one or more reference images in, the clip moved into the
 reference's world out, object by object.
 
     1  encode every frame with the frozen encoder. World codes are measured the way training measures them, on
        crops of data.crop px: the reference's is the average crop code over the references encoded at every
-       training scale, the clip's the average over all its frames (one code per clip, so the shift cannot
-       flicker). A code over a whole image would sit outside what G saw (world.crop_code)
+       training scale, the clip's the average over all its frames (one per clip, so the transport cannot
+       flicker). A code over a whole image would sit outside what G saw (world.mean_code). The reference's crops
+       also give the world texture that fills what the shape does not decide
     2  entities: Ward trees over windows of frames joined along the optical flow, cut, linked across windows,
        softened by a random walk and averaged along the flow (stwm_utils.tree and stwm_utils.memberships). The
        background is one of them: the entity that holds most of the frame border
     3  one cutoff per entity: cutoff_fraction x its thickness (twice its largest inner distance, median over the
        clip), clamped to the range G was trained on (or [cutoff_min, cutoff_max] when set); the background has
        background_fraction
-    4  per frame: AdaIN shift to the world code, per-entity low-pass, G with its noise map, projection, blend by
-       strength. The noise is drawn once for the first frame (seed) and carried along the optical flow, so each
-       object meets the same noise on every frame and G keeps its decision for it
+    4  per frame: Gaussian transport of the clip's statistics to the world's (one matrix per clip), per-entity
+       low-pass, G, its share of the world texture, projection, blend by strength. The texture is drawn once for the
+       first frame (seed) and carried along the optical flow, so each object wears the same texture on every frame
     5  decode frame by frame with the causal decoder; optional MKL colour finish toward the reference
 
-Every decision that is hard (the tree cuts, which entity is the background, each entity's cutoff, G's noise) is
+Every decision that is hard (the tree cuts, which entity is the background, each entity's cutoff, the texture) is
 taken once per window or once per clip, never per frame, and what changes per frame (memberships) is soft.
 """
 
@@ -46,7 +47,8 @@ from stwm_utils.tree import block_flow, border_cells, build_tree, cut, link, pad
 
 from .config import EntityCfg, StylizeCfg
 from .generator import Generator
-from .world import carry, crop_code, fixed_map, guide, lowpass, project, shift
+from .world import (carry, crop_correlation, crop_tiles, fill, fixed_map, guide, lowpass, mean_code, transport,
+                    world_texture)
 
 CHUNK = 8  # frames per encoder and generator batch
 R = TypeVar("R")  # what in_order's function returns
@@ -69,6 +71,9 @@ class Prepared:
     z: torch.Tensor             # (T, C, h, w) float32: standardised latents
     w_src: torch.Tensor         # (1, 2C): the clip's world code
     w_dst: torch.Tensor         # (1, 2C): the reference's world code
+    r_src: torch.Tensor         # (C, C): how the clip's channels go together (world.crop_correlation)
+    r_dst: torch.Tensor         # (C, C): the same for the reference
+    refs: list[torch.Tensor]    # the reference's crops, one stack (n, C, c, c') per image and scale: its texture
     back: np.ndarray            # (T, 2, h, w) float32: where each cell of frame t was in frame t - 1, in cells
                                 # (dy, dx); zeros for the first frame
     labels: np.ndarray          # (T, h, w) int64: hard entity labels, ids stable along the clip
@@ -166,13 +171,18 @@ def cutoffs(labels: np.ndarray, k: int, s: StylizeCfg,
     return np.clip(frac * thickness(labels, k), lo, hi).astype(np.float32), bg
 
 
-def clip_noise(G: Generator, back: np.ndarray, seed: int) -> torch.Tensor:
-    """G's noise for a clip (T, noise channels, h, w): drawn once for the first frame from `seed`, then carried from
-    each frame to the next along the flow (world.carry), never drawn again."""
+def clip_noise(G: Generator, back: np.ndarray, seed: int, refs: list[torch.Tensor] | None = None) -> torch.Tensor:
+    """What is random in a clip, (T, channels, h, w): the world texture of the reference's crops `refs` (stacks
+    (n, C, c, c'), all of one crop size), or the noise input of a version 1.1 G. Drawn once for the first frame from
+    `seed`, then carried from each frame to the next along the flow (world.carry), never drawn again."""
     T, _, h, w = back.shape
     gen = torch.Generator().manual_seed(seed)
-    out = torch.empty(T, G.noise_channels, h, w)
-    out[0] = G.noise(1, h, w, gen)[0]
+    if G.texture:
+        first = world_texture(torch.cat(refs)[None], h, w, 1, gen)[0, 0]
+    else:
+        first = G.noise(1, h, w, gen)[0]
+    out = torch.empty(T, *first.shape)
+    out[0] = first
     for t in range(1, T):
         out[t] = carry(out[t - 1:t], torch.from_numpy(back[t:t + 1]))[0]
     return out
@@ -208,8 +218,9 @@ class SemanticSTWM:
         stats = LatentStats.from_state(E.info.channels, ck["stats"])
         D = CausalDecoder(E.info.channels, **ck["decoder_args"])
         D.load_state_dict(ck["decoder"])
-        # a v1.0 checkpoint has no noise input and was trained on cutoffs up to 6 cells
-        G = Generator(E.info.channels, ck["code_dim"], **{"noise_channels": 0, **ck["generator_args"]})
+        # a v1.1 checkpoint has a noise input and no texture; v1.0 has neither, and was trained on cutoffs up to 6 cells
+        G = Generator(E.info.channels, ck["code_dim"], **{"noise_channels": 0, "texture": False,
+                                                          **ck["generator_args"]})
         G.load_state_dict(ck["generator"])
         return cls(E, stats, D, G, settings or StylizeCfg(), ck["scales"], ck.get("crop", 128),
                    tuple(ck.get("cutoff_range", (0.5, 6.0))), device)
@@ -231,15 +242,16 @@ class SemanticSTWM:
                for i in range(0, len(frames), CHUNK)]
         return torch.cat(out)
 
-    @torch.no_grad()
+    def world_crops(self, styles: list[np.ndarray]) -> list[torch.Tensor]:
+        """What the reference images (RGB uint8) say about their world: each encoded at every training scale and cut
+        into crops of data.crop px (tiled at half a crop), one stack (n, C, c, c') per image and scale."""
+        return [crop_tiles(self.encode(crop_to_multiple(resize_short(st, size)[None], self.stride))[0], self.crop)
+                for st in styles for size in self.scales]
+
     def world(self, styles: list[np.ndarray]) -> torch.Tensor:
-        """World code (1, 2C) of one or more reference images (RGB uint8), measured as training measures it: each
-        reference encoded at every training scale, the code of every crop of data.crop px (tiled at half a crop),
-        averaged."""
-        lat = [self.encode(crop_to_multiple(resize_short(st, size)[None], self.stride))
-               for st in styles for size in self.scales]
-        codes = [crop_code(z, self.crop) for z in lat]
-        return torch.cat(codes).mean(0, keepdim=True)
+        """World code (1, 2C) of one or more reference images, measured as training measures it: the average code of
+        their crops (world_crops)."""
+        return mean_code(self.world_crops(styles))
 
     def back_flows(self, frames: np.ndarray) -> np.ndarray:
         """(T, 2, h, w) float32: for each frame, where each latent cell was in the previous frame (dy, dx) in cells,
@@ -298,20 +310,24 @@ class SemanticSTWM:
     # ------------------------------------------------------------------------------------------ stylise
 
     @torch.no_grad()
-    def move(self, z: torch.Tensor, w_src: torch.Tensor, w_dst: torch.Tensor, masks: torch.Tensor,
-             sigmas: torch.Tensor, s: StylizeCfg, noise: torch.Tensor | None = None) -> torch.Tensor:
-        """Latents (n, C, h, w) -> moved latents: shift, keep each entity's coarse bands, G writes the rest,
-        blend by strength. masks (n, K, h, w), sigmas (K,) in cells, codes (1, 2C), noise (n, noise channels, h, w)
-        (None = zeros)."""
+    def move(self, z: torch.Tensor, prep: Prepared, masks: torch.Tensor, sigmas: torch.Tensor, s: StylizeCfg,
+             noise: torch.Tensor | None = None) -> torch.Tensor:
+        """Latents (n, C, h, w) -> moved latents: transport to the world of `prep`, keep each entity's coarse bands,
+        fill in what G predicts and its share of the world texture, blend by strength. masks (n, K, h, w), sigmas (K,)
+        in cells, noise: the n frames' part of clip_noise (a v1.0 G has none)."""
         n = z.shape[0]
-        zt = shift(z, w_src, w_dst) if s.shift else z
+        w_dst = prep.w_dst.to(z.device)
+        zt = z
+        if s.shift:
+            zt = transport(z, prep.w_src.to(z.device), w_dst, prep.r_src.to(z.device), prep.r_dst.to(z.device))
         sig = sigmas[None].expand(n, -1)
         kept = lowpass(zt, masks, sig)
         fixed = fixed_map(masks, s.slack)
         cl = torch.channels_last
-        g = self.G(kept.contiguous(memory_format=cl), guide(masks, sig, fixed).contiguous(memory_format=cl),
-                   w_dst.expand(n, -1), noise)
-        out = project(kept, g, masks, sig, fixed)
+        texture = noise if self.G.texture else None
+        mean, gain = self.G(kept.contiguous(memory_format=cl), guide(masks, sig, fixed).contiguous(memory_format=cl),
+                            w_dst.expand(n, -1), None if self.G.texture else noise)
+        out = fill(kept, mean, gain, texture, masks, sig, fixed)
         return zt + s.strength * (out - zt)
 
     @torch.no_grad()
@@ -327,15 +343,19 @@ class SemanticSTWM:
         size = self.frame_size(s)
         src = crop_to_multiple(np.stack([resize_short(f, size) for f in frames[:s.max_frames]]), self.stride)
         z = self.encode(src)
-        w_src = crop_code(z, self.crop)  # the whole clip: one shift, no flicker
-        w_dst = self.world(styles)
+        # the whole clip: one transport, no flicker. One frame's crops at a time: they overlap, so all of them at once
+        # would be four times the clip
+        w_src = mean_code(crop_tiles(x, self.crop) for x in z)
+        r_src = crop_correlation(crop_tiles(x, self.crop) for x in z)
+        refs = self.world_crops(styles)
+        w_dst = mean_code(refs)
         timing["encode"] = time.perf_counter() - t0
         t0 = time.perf_counter()
         back = self.back_flows(src)
         labels = self.labels(z, src, s)
         mem = self.memberships(labels, z, back, s)
         timing["entities"] = time.perf_counter() - t0
-        return Prepared(src, z, w_src, w_dst, back, labels, mem, styles[0], timing)
+        return Prepared(src, z, w_src, w_dst, r_src, crop_correlation(refs), refs, back, labels, mem, styles[0], timing)
 
     @torch.no_grad()
     def render(self, prep: Prepared, **options) -> SemanticResult:
@@ -351,11 +371,10 @@ class SemanticSTWM:
         sig, bg = cutoffs(prep.labels, prep.memberships.shape[1], s, self.cutoff_range)
         t0 = time.perf_counter()
         sigmas = torch.from_numpy(sig).to(self.device)
-        w_src, w_dst = prep.w_src.to(self.device), prep.w_dst.to(self.device)
-        noise = clip_noise(self.G, prep.back, s.seed)
+        noise = clip_noise(self.G, prep.back, s.seed, prep.refs)
         out, state = np.empty_like(prep.source), None
         for i in range(0, len(out), CHUNK):
-            zm = self.move(prep.z[i:i + CHUNK].to(self.device), w_src, w_dst,
+            zm = self.move(prep.z[i:i + CHUNK].to(self.device), prep,
                            torch.from_numpy(prep.memberships[i:i + CHUNK]).to(self.device), sigmas, s,
                            noise[i:i + CHUNK].to(self.device))
             for j in range(zm.shape[0]):

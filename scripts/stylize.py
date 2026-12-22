@@ -41,7 +41,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     src.add_argument("--video", metavar="PATH", help="the video to move (any format OpenCV reads)")
     src.add_argument("--image", metavar="PATH", help="the image to move")
     io.add_argument("--style", nargs="+", required=True, metavar="PATH",
-                    help="reference image(s): together they pick the world (their channel statistics, no layout)")
+                    help="reference image(s): together they pick the world (statistics and grain, no layout)")
     io.add_argument("--ckpt", default="checkpoints/semantic.pt", metavar="PATH",
                     help="checkpoint written by `train.py semantic`. Default: %(default)s")
     io.add_argument("--out", default="outputs", metavar="DIR",
@@ -68,14 +68,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     wd = p.add_argument_group("world")
     wd.add_argument("--strength", type=float, metavar="S",
-                    help=f"0 = the input after the shift, 1 = the generator's full result. Default: {D.strength}")
+                    help=f"0 = the input after the transport, 1 = the generator's full result. Default: {D.strength}")
     wd.add_argument("--no-shift", dest="shift", action="store_const", const=False,
-                    help="skip the zero-weight channel shift to the world. Default: shift")
+                    help="skip the zero-weight transport of the clip's statistics to the world's. Default: shift")
     wd.add_argument("--colour", type=float, metavar="B",
                     help=f"MKL colour finish toward the first reference, 0 = off, 1 = full. Default: {D.colour}")
     wd.add_argument("--seed", type=int, metavar="N",
-                    help="G's noise, drawn once per clip and carried along the motion; another seed gives another "
-                         f"plausible detail. Default: {D.seed}")
+                    help="the world texture, drawn once per clip and carried along the motion; another seed gives "
+                         f"another plausible detail. Default: {D.seed}")
 
     en = p.add_argument_group("entities")
     en.add_argument("--entities", type=int, metavar="K",

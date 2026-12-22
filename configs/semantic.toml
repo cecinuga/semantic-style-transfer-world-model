@@ -1,4 +1,4 @@
-# Semantic STWM v1.1: frozen open-weight encoder, the decoder D (trained once, then frozen) and the semantic generator G.
+# Semantic STWM v1.2: frozen open-weight encoder, the decoder D (trained once, then frozen) and the semantic generator G.
 # Every key and its default is in stwm_utils/config.py ([run] to [transfer]) and stwm/config.py
 # ([latents] to [stylize]); override anything with --set key=value.
 

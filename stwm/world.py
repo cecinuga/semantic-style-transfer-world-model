@@ -1,13 +1,17 @@
-"""The zero-weight parts of semantic STWM v1.1: world code, shift, per-entity low-pass, projection, shape slack.
+"""The zero-weight parts of semantic STWM v1.2: world code and texture, shift, per-entity low-pass, projection, slack.
 
 Every function works on standardised latents (B, C, h, w) and on entities given as soft masks
 (B, K, h, w) that sum to 1 over K at every cell (an unused entity is all zeros).
 
     world code      w = [mean, log std] of each latent channel: 2C numbers, orderless, no layout
     shift           z~ = std_w (z - mean_z) / std_z + mean_w   (AdaIN, the diagonal case of Gaussian OT)
+    transport       z~ = A (z - mean_z) + mean_w: the full case, which also moves how the channels go together
+    world texture   t = small pieces of the world, copied from random places to random places: its cells and its grain,
+                    and none of its layout (a block bootstrap)
     low-pass        L z = sum_k m_k (g_k * (m_k z)) / (g_k * m_k)  (normalised convolution in each entity)
     projection      z' = s + g - L g  on fixed cells; z' = s + g in the slack band around outlines, where G may
                     change every scale, the outline included
+    fill            g = m + a (t - L t): what G predicts plus the share of texture it leaves, then the projection
 
 Why the shift comes first: L keeps every entity's local mean (it is a weighted local average), and
 I - L has zero response at frequency 0, so the generator cannot change an entity's mean at all.
@@ -27,9 +31,12 @@ what it writes there (L - L^2 peaks at 1/4).
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 
 import torch
 import torch.nn.functional as F
+
+from stwm_utils.transfer import ot_from_stats
 
 
 # ---------------------------------------------------------------------------------------------- world code
@@ -48,24 +55,24 @@ def world_code(z: torch.Tensor, weight: torch.Tensor | None = None, eps: float =
     return torch.cat([mean, 0.5 * torch.log(var + eps)], 1)
 
 
-def crop_code(z: torch.Tensor, crop: int) -> torch.Tensor:
-    """(N, C, h, w) latents -> (1, 2C): the average world code of crop x crop cells, over crops tiled at half a
-    crop's stride across all N maps (or the whole map, where a map is smaller than a crop).
+def crop_tiles(x: torch.Tensor, crop: int) -> torch.Tensor:
+    """(C, h, w) latent -> (n, C, c, c'): its crop x crop crops, tiled at half a crop's stride (the whole map along a
+    side that is smaller than a crop)."""
+    h, w = x.shape[-2:]
+    ch, cw, step = min(crop, h), min(crop, w), max(1, crop // 2)
+    return torch.stack([x[:, i:i + ch, j:j + cw]
+                        for i in range(0, h - ch + 1, step) for j in range(0, w - cw + 1, step)])
+
+
+def mean_code(crops: Iterable[torch.Tensor]) -> torch.Tensor:
+    """Stacks of crops (n, C, c, c'), one per map (a frame, or an image at one scale) -> (1, 2C): the average code of
+    each map's crops, averaged over the maps, so a map counts once however many crops it gives. Read one at a time.
 
     Training computes every world code on one crop (data.crop px, e.g. 16 x 16 cells), so this is the code a typical
-    crop of these latents has. A code over a whole image or clip would not be: by the law of total variance its
-    spread also holds the variance between regions (Var = E[Var within a crop] + Var[crop mean]), so its log std
-    sits above any crop's, outside what G saw in training."""
-    codes = []
-    step = max(1, crop // 2)
-    for x in z:
-        h, w = x.shape[-2:]
-        ch, cw = min(crop, h), min(crop, w)
-        ys = list(range(0, h - ch + 1, step)) or [0]
-        xs = list(range(0, w - cw + 1, step)) or [0]
-        tiles = torch.stack([x[:, y:y + ch, xx:xx + cw] for y in ys for xx in xs])
-        codes.append(world_code(tiles))
-    return torch.cat(codes).mean(0, keepdim=True)
+    crop of these maps has. A code over a whole image or clip would not be: by the law of total variance its spread
+    also holds the variance between regions (Var = E[Var within a crop] + Var[crop mean]), so its log std sits above
+    any crop's, outside what G saw in training."""
+    return torch.cat([world_code(c).mean(0, keepdim=True) for c in crops]).mean(0, keepdim=True)
 
 
 def split_code(code: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -79,6 +86,80 @@ def shift(z: torch.Tensor, src: torch.Tensor, dst: torch.Tensor) -> torch.Tensor
     ms, ss = split_code(src)
     md, sd = split_code(dst)
     return (z - ms[..., None, None]) / ss[..., None, None] * sd[..., None, None] + md[..., None, None]
+
+
+SHRINK = 0.2  # share of the identity mixed into every measured correlation matrix (crop_correlation)
+
+
+def crop_correlation(crops: Iterable[torch.Tensor], shrink: float = SHRINK) -> torch.Tensor:
+    """Stacks of crops (n, C, c, c'), one per map -> (C, C) float64: how the channels go together inside a crop,
+    averaged over crops and maps as mean_code averages codes, then pulled toward the identity by `shrink`.
+
+    Why the shrinkage: one 16 x 16 crop gives 256 samples of 192 channels, so the small eigenvalues of its correlation
+    are noise, and a transport divides by their roots (Ledoit and Wolf, 2004; Schaefer and Strimmer, 2005). Measured on
+    held-out crops, anything from 0.05 to 0.5 beats both ends: 1 is the plain channel shift."""
+    maps = []
+    for z in crops:
+        x = z.flatten(2).double()
+        x = x - x.mean(2, keepdim=True)
+        x = x / x.square().mean(2, keepdim=True).sqrt().clamp_min(1e-6)
+        maps.append((x @ x.transpose(1, 2) / x.shape[2]).mean(0))
+    r = torch.stack(maps).mean(0)
+    eye = torch.eye(len(r), dtype=r.dtype, device=r.device)
+    return (1 - shrink) * r + shrink * eye
+
+
+def transport(z: torch.Tensor, src: torch.Tensor, dst: torch.Tensor, r_src: torch.Tensor,
+              r_dst: torch.Tensor) -> torch.Tensor:
+    """Move z (B, C, h, w) from the world with code `src` (1, 2C) and correlation r_src (C, C) to the one with `dst` and
+    r_dst, by the affine map that moves every cell as little as possible (Gaussian optimal transport). With both
+    correlations the identity it is `shift`.
+
+    Why G wants it: G is trained inside worlds, where the kept bands have the world's own channel correlations. After
+    the shift alone, kept bands moved to another world still have the content's, which G never saw there. One matrix
+    for a whole clip, so it cannot flicker."""
+    (ms, ss), (md, sd) = split_code(src.double()), split_code(dst.double())
+    cov = [r * torch.outer(s[0], s[0]) for r, s in ((r_src, ss), (r_dst, sd))]
+    return ot_from_stats(ms[0], cov[0], md[0], cov[1], eps=1e-6).apply(z, 1.0)
+
+
+# ---------------------------------------------------------------------------------------------- texture
+
+
+BLOCK = 2  # cells: the side of the pieces a world texture is made of
+
+
+def world_texture(crops: torch.Tensor, h: int, w: int, samples: int = 1, gen: torch.Generator | None = None,
+                  block: int = BLOCK) -> torch.Tensor:
+    """(B, N, C, c, c') N crops of each of B worlds -> (samples, B, C, h, w): random textures of those worlds, with no
+    weights. The map is cut into block x block tiles (a random phase per texture) and every tile is a copy of a random
+    block x block piece of a random crop, each crop's mean removed: the moving-block bootstrap of time series (Kuensch,
+    1989) in two dimensions.
+
+    What survives is what a piece holds: every cell is a real cell of the world, so its channels go together exactly as
+    they do there (every moment, not only the covariance), and neighbours in a piece are neighbours in the world. What
+    is lost is where the pieces were: the layout of the reference, down to `block` cells.
+
+    Why pieces this small. Larger ones hold longer strokes, but fewer of them fit, so each texture is a worse sample of
+    its world, and they carry the reference's objects along. The other way to forget the layout, white noise convolved
+    with the crop (spot noise), keeps the covariance at every distance and turns every cell Gaussian. Measured on
+    held-out worlds, real cells matter more than long strokes (README, "What was tried and dropped").
+
+    The mean of a texture is close to 0, not exactly (cells at a crop's edge sit in fewer pieces); only its detail,
+    t - L t, is used, and that has none. No gradient. O(samples B C h w)."""
+    b, n, c, ch, cw = crops.shape
+    m, k = min(block, ch, cw), samples * b
+    tiles = (k, h // m + 2, w // m + 2)  # room for the phase
+    crop = torch.randint(0, n, tiles, generator=gen)
+    top = torch.randint(0, ch - m + 1, tiles, generator=gen)
+    left = torch.randint(0, cw - m + 1, tiles, generator=gen)
+    phase = torch.randint(0, m, (k, 2), generator=gen)
+    y, x = torch.arange(h) + phase[:, :1], torch.arange(w) + phase[:, 1:]        # (k, h), (k, w)
+    tile = torch.arange(k)[:, None, None], (y // m)[:, :, None], (x // m)[:, None]
+    row, col = top[tile] + (y % m)[:, :, None], left[tile] + (x % m)[:, None]
+    source = ((crop[tile] * ch + row) * cw + col).flatten(1).to(crops.device)    # (k, h w): a cell of the crops each
+    cells = (crops - crops.mean((3, 4), keepdim=True)).transpose(1, 2).flatten(2).repeat(samples, 1, 1)
+    return cells.gather(2, source[:, None].expand(-1, c, -1)).view(samples, b, c, h, w)
 
 
 # ---------------------------------------------------------------------------------------------- low-pass
@@ -188,11 +269,20 @@ GUIDE_CHANNELS = 3
 # ---------------------------------------------------------------------------------------------- projection
 
 
+def fill(s: torch.Tensor, mean: torch.Tensor, gain: torch.Tensor | None, texture: torch.Tensor | None,
+         masks: torch.Tensor, sigmas: torch.Tensor, fixed: torch.Tensor) -> torch.Tensor:
+    """The output latent for G's two maps: kept bands s, plus the predicted detail `mean`, plus `gain` times the world
+    texture's own detail (its bands above each entity's cutoff), projected. gain None (a G without texture): mean
+    only."""
+    g = mean if gain is None else mean + gain * (texture - lowpass(texture, masks, sigmas))
+    return project(s, g, masks, sigmas, fixed)
+
+
 def project(s: torch.Tensor, g: torch.Tensor, masks: torch.Tensor, sigmas: torch.Tensor,
             fixed: torch.Tensor) -> torch.Tensor:
     """The generator's output g (B, C, h, w) -> the final latent z' = s + g - fixed * L g. On fixed cells only g's
     detail finer than each entity's cutoff is added to the kept bands s; in the slack band (fixed = 0) all of g is
-    added, so G may move the outline there. g = 0 (the generator at initialisation) gives z' = s everywhere."""
+    added, so G may move the outline there. g = 0 gives z' = s everywhere."""
     return s + g - fixed * lowpass(g, masks, sigmas)
 
 
@@ -238,8 +328,8 @@ def warp(x: torch.Tensor, back: torch.Tensor, mode: str = "bilinear") -> torch.T
     return F.grid_sample(x, grid, mode=mode, padding_mode="border", align_corners=True)
 
 
-def carry(noise: torch.Tensor, back: torch.Tensor) -> torch.Tensor:
-    """G's noise map for the next frame: each cell takes the noise of the cell it came from (nearest, so the noise
-    keeps unit variance; a bilinear warp would average neighbours and shrink it). An object therefore meets the
-    same noise on every frame and G takes the same decision for it: decide once, then carry along the motion."""
-    return warp(noise, back, mode="nearest")
+def carry(texture: torch.Tensor, back: torch.Tensor) -> torch.Tensor:
+    """The world texture (or a v1.1 G's noise map) for the next frame: each cell takes the value of the cell it came
+    from (nearest, so the texture keeps its variance; a bilinear warp would average neighbours and shrink it). An object
+    therefore wears the same texture on every frame: decide once, then carry along the motion."""
+    return warp(texture, back, mode="nearest")

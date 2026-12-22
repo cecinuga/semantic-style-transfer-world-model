@@ -115,7 +115,7 @@ def ot_from_stats(mu_c: torch.Tensor, S_c: torch.Tensor, mu_s: torch.Tensor, S_s
     couple of hundred dimensions the smallest eigenvalues are noise, and their
     inverse square roots would amplify it.
     """
-    eye = torch.eye(S_c.shape[0], dtype=S_c.dtype)
+    eye = torch.eye(S_c.shape[0], dtype=S_c.dtype, device=S_c.device)
     S_c, S_s = S_c + eps * eye, S_s + eps * eye
     rc, rci = _sym_sqrt(S_c), _sym_sqrt(S_c, inverse=True)
     A = rci @ _sym_sqrt(rc @ S_s @ rc) @ rci
