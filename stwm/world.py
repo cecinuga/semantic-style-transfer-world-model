@@ -143,7 +143,8 @@ def world_texture(crops: torch.Tensor, h: int, w: int, samples: int = 1, gen: to
     Why pieces this small. Larger ones hold longer strokes, but fewer of them fit, so each texture is a worse sample of
     its world, and they carry the reference's objects along. The other way to forget the layout, white noise convolved
     with the crop (spot noise), keeps the covariance at every distance and turns every cell Gaussian. Measured on
-    held-out worlds, real cells matter more than long strokes (README, "What was tried and dropped").
+    held-out worlds, real cells matter more than long strokes (docs/version-1.2.md, "What was tried and
+    dropped").
 
     The mean of a texture is close to 0, not exactly (cells at a crop's edge sit in fewer pieces); only its detail,
     t - L t, is used, and that has none. No gradient. O(samples B C h w)."""

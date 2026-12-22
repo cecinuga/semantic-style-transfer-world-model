@@ -1,7 +1,7 @@
 # Semantic STWM v1.2: usage guide
 
-How to install, get the data, train and stylise. For what the model is, how it works and why, read
-the [README](../README.md) first. Training runs are tracked in MLflow, whose UI is the training
+How to install, get the data, train and stylise. The [README](../README.md) says what this experiment
+tried and why it falls short of its goal; [version-1.2.md](version-1.2.md) explains how the model works. Training runs are tracked in MLflow, whose UI is the training
 dashboard: its own guide is [mlflow-usage.md](mlflow-usage.md). Run every command from the
 repository root: everything the model needs (code, dataset downloaders) is in this repository.
 
@@ -12,7 +12,7 @@ repository root: everything the model needs (code, dataset downloaders) is in th
 ## Quick start
 
 ```bash
-cd semantic-style-transfer-world-model
+cd stf
 uv sync --extra dev                          # PyTorch (CPU wheels), timm, OpenCV, scikit-learn, SciPy, MLflow
 cp .env.example .env                         # optional: a Hugging Face token (Setup, below)
 uv run mlflow ui --backend-store-uri sqlite:///mlflow.db         # the dashboard, http://127.0.0.1:5000 (own terminal)

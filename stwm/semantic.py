@@ -1,6 +1,6 @@
 """The semantic stage: train the generator G, tracked live in MLflow. One network, no critic.
 
-One training item, with no labels and no pairs (docs: README, "How it learns"):
+One training item, with no labels and no pairs (docs/version-1.2.md, "How it learns"):
 
     a crop z of an image x; another crop z_c of x, cut elsewhere, gives its world: code w and textures t_1 .. t_k
     random entities with random cutoffs
@@ -15,7 +15,7 @@ another world by a closed-form transport (world.transport), and that world's cod
 that nothing about the world is learned (the transport sets the kept bands' statistics, the texture carries its cells
 and its grain), so G is left with the part that is the same task in every world. Two terms that did look at the transfer
 or at video were tried and dropped: they doubled the time of a step, cost some of the fit and brought the transfer no
-closer to its target (README, "What was tried and dropped").
+closer to its target (docs/version-1.2.md, "What was tried and dropped").
 
 G starts from an answer that is already good (kept bands + full-strength texture), and every number of that start
 is logged beside G's: G is worth its weights only where it does better.

@@ -7,7 +7,7 @@ ckpt_dir = "checkpoints"
 seed = 0
 threads = 0                # 0 = all CPU cores
 device = "cpu"
-flush_denormal = true      # subnormal floats as 0: 2.5 times faster late in training, same losses (README)
+flush_denormal = true      # subnormal floats as 0: 2.5 times faster late in training, same losses (docs/past-versions.md)
 
 [data]
 # Videos for content (and for the decoder stage); the art comes from [latents] art_dirs and these paintings.
@@ -54,7 +54,7 @@ widths = [128]             # 128 px crops: one level of 6 blocks sees the whole 
 blocks = [6]               # for larger crops add a level, e.g. widths = [128, 192], blocks = [2, 4]
 
 [semantic]
-steps = 50000              # measure the time per step over the first 100 steps (README, "Cost")
+steps = 50000              # measure the time per step over the first 100 steps (docs/version-1.2.md, "Cost")
 batch = 16
 ckpt_every = 500
 

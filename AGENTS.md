@@ -368,9 +368,9 @@ feature, or do anything that cannot be undone.
 - **S10** Command lines: `--help` holds a one-line summary, usage examples and the options in titled
   argparse groups; each option says what it does and its default; no prose paragraphs. Every new flag
   also goes in the tables of `docs/usage.md`.
-- **S11** Docs: the README is an article for outside readers (what the model does, why, what it costs,
-  how it was tested) without commands; commands live in `docs/usage.md`. Update the docs in the same
-  change as the code.
+- **S11** Docs: the README is an article for outside readers (the task, what was tried, what came out and
+  why it falls short) without commands. How the model works, what it costs and how it was tested live in
+  `docs/version-1.2.md`, commands in `docs/usage.md`. Update the docs in the same change as the code.
 - **S12** Commits and pull requests: one concern per commit, with a message that says why. A PR
   description is written for an outside reader: what changed, why, the evidence, what is not tested.
   Never put private information, machine names, session links or tool attributions in commits, PRs,
@@ -413,13 +413,14 @@ Each one still needs evidence on this model before it is kept (V2).
 ## 17. This repository
 
 - **Purpose.** Semantic STWM: label-free video style transfer in the latent space of a frozen encoder.
-  Design constraints (see the README): no attention, no transformers, no diffusion; training and
-  inference on a desktop CPU with a few GB of RAM.
+  The experiment is closed: version 1.2 trains well and cannot turn objects into analogues (README).
+  Design constraints: no attention, no transformers, no diffusion; training and inference on a desktop
+  CPU with a few GB of RAM.
 - **Layout.** `stwm/` the semantic model, its loss and training stage; `stwm_utils/` shared
   code (encoders, decoder and its training stage, data, optical flow, entity trees, MLflow tracking);
   `scripts/` command lines (`train.py`, `stylize.py`, dataset downloaders); `configs/` (`semantic.toml`
   real runs, `smoke.toml` tiny runs for tests, `mlflow.yaml` tracking); `tests/`; `docs/` (usage,
-  MLflow, open problems, past versions); `tools/` these guidelines' checks and test helpers.
+  MLflow, version 1.2, open problems, past versions); `tools/` these guidelines' checks and test helpers.
 - **Commands.** `uv sync --extra dev` (CPU PyTorch wheels), `uv run pytest` (about a minute on 4
   cores), `uv run python tools/check_guidelines.py` (under a minute; `--fast` skips the timing and
   memory checks; `--list` shows every check).

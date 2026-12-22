@@ -76,7 +76,7 @@ def test_a_v1_0_generator_is_deterministic():
 
 
 def test_default_sizes():
-    """The parameter counts the README quotes (192 encoder channels, code 384), and v1.1's."""
+    """The parameter counts docs/version-1.2.md quotes (192 encoder channels, code 384), and v1.1's."""
     assert count_params(Generator(192, 384)) == 1_153_280
     assert count_params(Generator(192, 384, [128, 192], [2, 4])) == 2_135_872
     assert count_params(Generator(192, 384, noise_channels=8, texture=False)) == 1_129_536
