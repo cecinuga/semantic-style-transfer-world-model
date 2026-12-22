@@ -46,20 +46,17 @@ widths = [32, 48]          # two levels, so the smoke run covers the down / up p
 blocks = [1, 1]
 film_hidden = 32
 
-[critic]
-widths = [32, 48]
-blocks = [1, 1]
-
 [semantic]
 steps = 12
 batch = 4
-r1_every = 4
-aug_every = 2
+samples = 2
+warmup = 4
 log_every = 2
 eval_every = 6
 sample_every = 6
 ckpt_every = 6
 val_items = 4
+val_worlds = 3
 
 [stylize]
 window = 4

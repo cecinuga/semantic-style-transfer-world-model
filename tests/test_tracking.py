@@ -99,7 +99,7 @@ def test_settings_file_holds_the_defaults(monkeypatch):
     monkeypatch.delenv("MLFLOW_EXPERIMENT_NAME", raising=False)
     s = load_mlflow_settings(ROOT / "configs" / "mlflow.yaml")
     assert replace(s, tags={}) == MlflowSettings()
-    assert s.tags == {"model": "sstwm-v1.1"}
+    assert s.tags == {"model": "sstwm-v1.2"}
 
 
 def test_environment_wins_over_the_file(tmp_path, monkeypatch):

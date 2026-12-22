@@ -1,4 +1,4 @@
-"""Train semantic STWM v1.1's modules, each stage tracked live in MLflow (watch it in the MLflow UI)."""
+"""Train semantic STWM v1.2's modules, each stage tracked live in MLflow (watch it in the MLflow UI)."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     what = p.add_argument_group("stage")
     what.add_argument("stage", choices=["decoder", "semantic"],
                       help="decoder: the decoder D, trained once and frozen afterwards; semantic: the "
-                           "generator G and its critic, on top of a decoder checkpoint")
+                           "generator G, on top of a decoder checkpoint")
     conf = p.add_argument_group("configuration")
     conf.add_argument("--config", default="configs/semantic.toml", metavar="PATH",
                       help="config file; every key and its default is in stwm/config.py and "

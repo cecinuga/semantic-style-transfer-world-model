@@ -12,7 +12,7 @@ With data.synthetic the images and videos are procedural (synthetic_sources), fo
 
 Video frames also store the optical flow from each kept frame back to the previous one, measured
 with DIS on the frames at that scale and averaged over each 8 x 8 block (cells, (dy, dx)), with a
-visibility mask: the temporal loss compares two neighbouring frames along it.
+visibility mask: the flicker number compares two neighbouring frames along it.
 
     <cache_dir>/<fingerprint>/s<scale>/art/<category>/<stem>.npy           (C, h, w) float16
     <cache_dir>/<fingerprint>/s<scale>/video/<stem>/<frame>.npy            (C, h, w) float16
@@ -245,19 +245,19 @@ def split(bank: LatentBank, val_share: float, val_videos: int, seed: int = 0) ->
 
 
 class CropSampler:
-    """Training items cut from the bank: a content crop, another crop of the same image (its world code, and the
-    critic's "wrong place" negative), a crop of another image (another world), and, for video content, the next
-    kept frame and the flow between them."""
+    """What the semantic stage cuts from the bank. For training: a crop and another crop of the same latent, which gives
+    its world (code and texture). For validation, besides: target worlds from different sources, and pairs of
+    neighbouring video frames with the flow between them."""
 
     def __init__(self, bank: LatentBank, indices: list[int], crop: int, content_video_ratio: float,
-                 target_art_ratio: float, temporal: bool):
+                 target_art_ratio: float):
         self.bank, self.crop = bank, crop
         self.cvr, self.tar = content_video_ratio, target_art_ratio
         ok = [i for i in indices if bank.entries[i].h >= crop and bank.entries[i].w >= crop]
         okset = set(ok)
         self.video = [i for i in ok if bank.entries[i].kind == "video"]
         self.video_pairs = [i for i in self.video if bank.entries[i].flow is not None
-                            and bank.entries[i].next in okset] if temporal else []
+                            and bank.entries[i].next in okset]
         self.art: dict[str, list[int]] = {}
         for i in ok:
             e = bank.entries[i]
@@ -267,17 +267,11 @@ class CropSampler:
         if not self.video and not self.art:
             raise ValueError(f"no latents at least {crop} cells on each side to sample from")
 
-    def _pick(self, rng: np.random.Generator, want_video: bool, avoid: str = "") -> int:
-        for _ in range(20):
-            if (want_video and self.video) or not self.art:
-                pool = self.video_pairs if (want_video and self.video_pairs and rng.random() < 0.5) else self.video
-                i = int(pool[rng.integers(len(pool))])
-            else:
-                cat = self.categories[rng.integers(len(self.categories))]  # categories equally often
-                i = int(self.art[cat][rng.integers(len(self.art[cat]))])
-            if self.bank.entries[i].group != avoid:
-                return i
-        return i
+    def _pick(self, rng: np.random.Generator, want_video: bool) -> int:
+        if (want_video and self.video) or not self.art:
+            return int(self.video[rng.integers(len(self.video))])
+        cat = self.categories[rng.integers(len(self.categories))]  # categories equally often
+        return int(self.art[cat][rng.integers(len(self.art[cat]))])
 
     def _crop(self, arr: np.ndarray, rng: np.random.Generator, size: int, at: tuple[int, int] | None = None):
         h, w = arr.shape[-2:]
@@ -293,30 +287,47 @@ class CropSampler:
         return self._crop(arr, rng, size, far)[0], max(abs(far[0] - at[0]), abs(far[1] - at[1]))
 
     def item(self, rng: np.random.Generator) -> dict[str, np.ndarray]:
-        S = self.crop
+        """z and z_code, two crops (C, S, S) of one latent; away, how many cells apart they are; video, 1 if they come
+        from a video frame."""
         i = self._pick(rng, rng.random() < self.cvr)
-        e = self.bank.entries[i]
         lat = self.bank.latent(i)
-        z, at = self._crop(lat, rng, S)
-        z_code, away = self._away(lat, rng, S, at)
-        # away: how many cells z_code sits from z; at 2 or more its detail no longer lines up with z's kept bands
-        out = {"z": z, "z_code": z_code, "away": np.float32(away), "video": np.float32(e.kind == "video")}
-        if e.flow is not None and e.next >= 0 and self.video_pairs:
-            out["z_next"], _ = self._crop(self.bank.latent(e.next), rng, S, at)
-            fl, _ = self._crop(self.bank.flow(i), rng, S, at)
-            out["back"], out["valid"], out["has_next"] = fl[:2], (fl[2:] > 0.9).astype(np.float32), np.float32(1)
-        else:
-            out["z_next"], out["back"] = np.zeros_like(z), np.zeros((2, S, S), np.float32)
-            out["valid"], out["has_next"] = np.zeros((1, S, S), np.float32), np.float32(0)
-        j = self._pick(rng, rng.random() >= self.tar, avoid=e.group)
-        lat2 = self.bank.latent(j)
-        out["z2"], _ = self._crop(lat2, rng, S)
-        out["z2_code"], _ = self._crop(lat2, rng, S)
-        return out
+        z, at = self._crop(lat, rng, self.crop)
+        z_code, away = self._away(lat, rng, self.crop, at)
+        return {"z": z, "z_code": z_code, "away": np.float32(away),
+                "video": np.float32(self.bank.entries[i].kind == "video")}
 
     def batch(self, rng: np.random.Generator, n: int) -> dict[str, torch.Tensor]:
         items = [self.item(rng) for _ in range(n)]
         return {k: torch.from_numpy(np.stack([it[k] for it in items])) for k in items[0]}
+
+    def worlds(self, rng: np.random.Generator, n: int, tries: int = 50) -> tuple[torch.Tensor, torch.Tensor]:
+        """n target worlds, two crops of each: (a crop, the crop its code and texture come from), both (n, C, S, S).
+        Each from another source image or video while there are enough of them."""
+        seen: set[str] = set()
+        pairs = []
+        for _ in range(n):
+            for _ in range(tries):
+                j = self._pick(rng, rng.random() >= self.tar)
+                if self.bank.entries[j].group not in seen:
+                    break
+            seen.add(self.bank.entries[j].group)
+            lat = self.bank.latent(j)
+            crop, at = self._crop(lat, rng, self.crop)
+            pairs.append((crop, self._away(lat, rng, self.crop, at)[0]))
+        a, b = zip(*pairs)
+        return torch.from_numpy(np.stack(a)), torch.from_numpy(np.stack(b))
+
+    def pairs(self, rng: np.random.Generator, n: int) -> tuple[torch.Tensor, ...]:
+        """n crops of video frames and the same crops of the next kept frame, with the flow between them:
+        (z, z_next (n, C, S, S), back (n, 2, S, S) in cells (dy, dx), valid (n, 1, S, S), 1 where both are seen)."""
+        out = []
+        for _ in range(n):
+            i = self.video_pairs[rng.integers(len(self.video_pairs))]
+            z, at = self._crop(self.bank.latent(i), rng, self.crop)
+            z_next, _ = self._crop(self.bank.latent(self.bank.entries[i].next), rng, self.crop, at)
+            flow, _ = self._crop(self.bank.flow(i), rng, self.crop, at)
+            out.append((z, z_next, flow[:2], (flow[2:] > 0.9).astype(np.float32)))
+        return tuple(torch.from_numpy(np.stack(x)) for x in zip(*out))
 
     def stream(self, n: int, seed: int, start: int = 0, prefetch: int = 4):
         """Infinite iterator of the batches of steps start, start + 1, ..., prepared in a background thread (reading

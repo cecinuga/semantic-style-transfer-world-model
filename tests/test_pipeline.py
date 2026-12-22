@@ -27,7 +27,7 @@ def model():
     E = build_encoder("convnextv2", variant="convnextv2_atto.fcmae", pretrained=False)
     c = E.info.channels
     D = CausalDecoder(c, widths=(32, 16, 16, 8), blocks=(1, 1, 1, 0))
-    G = Generator(c, 2 * c, [16], [1], noise_channels=4)
+    G = Generator(c, 2 * c, [16], [1])
     with torch.no_grad():
         D.head[1].weight.normal_(0, 0.1)
         G.head[1].weight.normal_(0, 0.1)
@@ -81,16 +81,30 @@ def test_cutoffs_outside_the_trained_range_warn(model):
         model.render(prep, cutoff_max=8.0)
 
 
-def test_noise_is_drawn_once_and_carried():
-    """A clip panning one cell per frame: every frame's noise is the first frame's, moved along, never redrawn."""
-    G = Generator(4, 8, [8], [1], noise_channels=3)
+@pytest.mark.parametrize("textured", [True, False])
+def test_what_is_random_is_drawn_once_and_carried(textured):
+    """A clip panning one cell per frame: every frame's texture (a v1.1 G's noise) is the first frame's, moved along,
+    never redrawn."""
+    G = Generator(4, 8, [8], [1], noise_channels=0 if textured else 3, texture=textured)
+    refs = [torch.randn(2, 4, 5, 5, generator=torch.Generator().manual_seed(0))]
     back = np.zeros((4, 2, 6, 10), np.float32)
     back[1:, 1] = -1
-    n = clip_noise(G, back, seed=2)
-    assert n.shape == (4, 3, 6, 10)
+    n = clip_noise(G, back, 2, refs)
+    assert n.shape == (4, 4 if textured else 3, 6, 10)
     for t in range(1, 4):
         assert torch.equal(n[t][..., t:], n[0][..., :-t])
-    assert torch.equal(n, clip_noise(G, back, seed=2)) and not torch.equal(n, clip_noise(G, back, seed=3))
+    assert torch.equal(n, clip_noise(G, back, 2, refs)) and not torch.equal(n, clip_noise(G, back, 3, refs))
+
+
+def test_the_texture_of_several_crops_has_their_average_covariance():
+    """Two references, one three times as loud as the other: the texture's variance is the average of theirs, whatever
+    the number of crops of each."""
+    G = Generator(2, 4, [8], [1])
+    g = torch.Generator().manual_seed(0)
+    refs = [torch.randn(1, 2, 8, 8, generator=g), 3 * torch.randn(3, 2, 8, 8, generator=g)]
+    want = torch.cat(refs).var((2, 3), unbiased=False).mean(0)
+    n = clip_noise(G, np.zeros((1, 2, 300, 300), np.float32), 0, refs)[0]
+    assert torch.allclose(n.var((1, 2)), want, rtol=0.05)
 
 
 def test_another_seed_gives_another_detail(model):
@@ -101,31 +115,36 @@ def test_another_seed_gives_another_detail(model):
     assert np.array_equal(a.frames, model.render(prep, seed=0).frames)
 
 
-def test_world_code_is_the_crop_code_at_the_training_scales(model):
+def test_world_code_is_measured_on_crops_at_the_training_scales(model):
     """The reference's code is measured as training measures codes: on crops, at every training scale."""
-    from stwm.world import crop_code
+    from stwm.world import crop_tiles, mean_code
 
     from stwm_utils.data import crop_to_multiple, resize_short
 
     style = texture(80, 96, seed=3)
     z = model.encode(crop_to_multiple(resize_short(style, 64)[None], 8))
     assert z.shape[-1] > model.crop                             # several crops, not one code over the whole image
-    torch.testing.assert_close(model.world([style]), crop_code(z, model.crop))
+    torch.testing.assert_close(model.world([style]), mean_code([crop_tiles(z[0], model.crop)]))
 
 
-def test_a_v1_0_checkpoint_still_runs(smoke_ckpts, tmp_path):
-    """v1.0 checkpoints (no noise input, no saved cutoff range or crop) load as a deterministic G trained on cutoffs
-    up to 6 cells (AGENTS.md, S7)."""
+@pytest.mark.parametrize("version, noise", [("1.0", 0), ("1.1", 8)])
+def test_older_checkpoints_still_run(smoke_ckpts, tmp_path, version, noise):
+    """v1.1 checkpoints (a noise input, no texture) and v1.0 ones (neither, and no saved cutoff range or crop: trained
+    on cutoffs up to 6 cells) load and run as they were trained (AGENTS.md, S7)."""
     _, _, sem = smoke_ckpts
     ck = torch.load(sem, weights_only=False)
-    args = {k: v for k, v in ck["generator_args"].items() if k != "noise_channels"}
-    old = Generator(ck["code_dim"] // 2, ck["code_dim"], noise_channels=0, **args)
-    ck.update(generator=old.state_dict(), generator_args=args)
-    for k in ("cutoff_range", "crop", "version"):
-        ck.pop(k)
-    torch.save(ck, tmp_path / "v1_0.pt")
-    m = SemanticSTWM.load(tmp_path / "v1_0.pt", StylizeCfg(**SMALL))
-    assert m.G.noise_channels == 0 and m.cutoff_range == (0.5, 6.0) and m.crop == 16
+    args = {k: v for k, v in ck["generator_args"].items() if k != "texture"}
+    if noise:
+        args["noise_channels"] = noise
+    old = Generator(ck["code_dim"] // 2, ck["code_dim"], **{"noise_channels": 0, **args}, texture=False)
+    ck.update(generator=old.state_dict(), generator_args=args, version=version)
+    if version == "1.0":
+        for k in ("cutoff_range", "crop", "version"):
+            ck.pop(k)
+    torch.save(ck, tmp_path / "old.pt")
+    m = SemanticSTWM.load(tmp_path / "old.pt", StylizeCfg(**SMALL))
+    assert m.G.noise_channels == noise and not m.G.texture
+    assert m.crop == (16 if version == "1.0" else 8) and m.cutoff_range == ((0.5, 6.0) if version == "1.0" else (0.5, 3.0))
     r = m.stylize(blobs_clip(2, 64, 96), [texture(80, 96, seed=3)])
     assert r.frames.shape == (2, 80, 120, 3)                    # processed at the largest training scale, 80 px
 
